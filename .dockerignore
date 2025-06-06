@@ -1,0 +1,6 @@
+.conda-*
+.conda*
+*.progress
+*.wav
+*.zip
+models/
