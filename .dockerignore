@@ -1,6 +1,7 @@
-.conda-*
-.conda*
+/.conda*/
+/data/
+/models/
+
+.env
 *.progress
-*.wav
 *.zip
-models/

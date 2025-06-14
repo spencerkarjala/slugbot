@@ -1,9 +1,18 @@
 {
-    "name": "slugbot, nix dev container",
+    "name": "slugbot dev container",
 
     "build": {
         "dockerfile": "dev.dockerfile",
         "context": "."
+    },
+
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "golang.go",
+                "ms-python.python"
+            ]
+        }
     },
 
     "remoteUser": "vscode",
@@ -11,20 +20,5 @@
     "workspaceFolder": "/workspace",
     "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
 
-    "mounts": [
-        "source=nix-store,target=/nix,type=volume"
-    ],
-
-    "customizations": {
-        "vscode": {
-            "settings": {
-                "terminal.integrated.shell.linux": "/bin/bash"
-            },
-            "extensions": [
-                "numtide.nix"
-            ]
-        }
-    },
-
-    "postCreateCommand": "bash -lc \"nix flake update && nix develop\""
+    "postCreateCommand": "echo '[ -f /workspace/.env ] && source /workspace/.env' >> /home/vscode/.bashrc"
 }

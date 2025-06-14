@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"os/signal"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
-	"github.com/zalando/go-keyring"
 
 	"slugbot/internal/commands"
 	"slugbot/internal/commands/audio"
@@ -211,17 +209,9 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 }
 
 func loadDiscordToken() (string, error) {
-	token, err := keyring.Get("slugbot-production", "token")
-	if err == keyring.ErrNotFound {
-		fmt.Print("Enter your Discord API token:")
-		input, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		input = strings.TrimSpace(input)
-		if err := keyring.Set("slugbot-production", "token", input); err != nil {
-			return "", fmt.Errorf("couldn't save token: %w", err)
-		}
-		return input, nil
-	} else if err != nil {
-		return "", fmt.Errorf("couldn't retrieve token: %w", err)
+	token, ok := os.LookupEnv("DISCORD_API_KEY")
+	if !ok || token == "" {
+		return "", fmt.Errorf("environment variable DISCORD_API_KEY is not set")
 	}
 	return token, nil
 }
