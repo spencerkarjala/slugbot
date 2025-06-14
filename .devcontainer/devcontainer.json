@@ -15,10 +15,10 @@
         }
     },
 
-    "remoteUser": "vscode",
+    "remoteUser": "slugbot",
 
     "workspaceFolder": "/workspace",
     "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
 
-    "postCreateCommand": "echo '[ -f /workspace/.env ] && source /workspace/.env' >> /home/vscode/.bashrc"
+    "postCreateCommand": "echo '[ -f /workspace/.env ] && source /workspace/.env' >> /home/slugbot/.bashrc"
 }
