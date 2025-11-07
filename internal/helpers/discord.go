@@ -34,6 +34,25 @@ func GetEmbedImageURL(embed *discordgo.MessageEmbed) string {
 	return ""
 }
 
+func TraverseComponentTreeForImage(component discordgo.MessageComponent) string {
+	if component == nil {
+		return ""
+	}
+	switch concreteComponent := component.(type) {
+	case *discordgo.Container:
+		for _, childComponent := range concreteComponent.Components {
+			if imageURL := TraverseComponentTreeForImage(childComponent); imageURL != "" {
+				return imageURL
+			}
+		}
+	case *discordgo.MediaGallery:
+		if len(concreteComponent.Items) > 0 {
+			return concreteComponent.Items[0].Media.URL
+		}
+	}
+	return ""
+}
+
 func GetMessageImageURL(message *discordgo.Message) string {
 	for _, attachment := range message.Attachments {
 		if IsImageAttachment(*attachment) {
@@ -42,6 +61,11 @@ func GetMessageImageURL(message *discordgo.Message) string {
 	}
 	for _, embed := range message.Embeds {
 		if imageURL := GetEmbedImageURL(embed); imageURL != "" {
+			return imageURL
+		}
+	}
+	for _, component := range message.Components {
+		if imageURL := TraverseComponentTreeForImage(component); imageURL != "" {
 			return imageURL
 		}
 	}
@@ -72,15 +96,8 @@ func GetImageFromRecentChatHistory(session *discordgo.Session, message *discordg
 	}
 
 	for _, msg := range messages {
-		for _, attachment := range msg.Attachments {
-			if IsImageAttachment(*attachment) {
-				return attachment.URL, nil
-			}
-		}
-		for _, embed := range msg.Embeds {
-			if imageURL := GetEmbedImageURL(embed); imageURL != "" {
-				return imageURL, nil
-			}
+		if imageURL := GetMessageImageURL(msg); imageURL != "" {
+			return imageURL, nil
 		}
 	}
 
