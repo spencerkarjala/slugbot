@@ -311,6 +311,8 @@ func (cmd *StableAudioCommand) Apply() error {
 	}
 
 	cmdArgs := []string{
+		"run",
+		"generate.py",
 		"--prompt", params.Prompt,
 		"--negative_prompt", params.NegativePrompt,
 		"--output", outFile,
@@ -330,10 +332,12 @@ func (cmd *StableAudioCommand) Apply() error {
 		slog.Info("Using small model")
 		cmdArgs = append(cmdArgs, "--small")
 	}
-	command := exec.Command("./stable-audio/sag", cmdArgs...)
+	command := exec.Command("uv", cmdArgs...)
 
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
+
+	command.Dir = "./pyproject/stable-audio"
 
 	// Run the command
 	if err := command.Run(); err != nil {
