@@ -361,7 +361,7 @@ func (cmd *StableAudioCommand) Apply() error {
 	}
 
 	// Send the resulting audio file back to the Discord channel
-	file, err := os.Open(outFile)
+	file, err := os.Open("./pyproject/stable-audio/" + outFile)
 	if err != nil {
 		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, "Failed to open output file: "+err.Error(), triggeringMessage)
 		return err
