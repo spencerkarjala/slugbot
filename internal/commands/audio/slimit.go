@@ -64,6 +64,25 @@ func (c *LimitCommand) Apply() error {
 			}
 		}
 	}
+	if srcURL == "" && c.Message.MessageReference == nil {
+		msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, "", "", "")
+		if err == nil {
+			for _, m := range msgs {
+				if m.ID == c.Message.ID {
+					continue
+				}
+				for _, att := range m.Attachments {
+					if strings.HasSuffix(att.Filename, ".wav") {
+						srcURL = att.URL
+						break
+					}
+				}
+				if srcURL != "" {
+					break
+				}
+			}
+		}
+	}
 	if srcURL == "" {
 		c.Session.ChannelMessageSendReply(c.Message.ChannelID,
 			"No WAV found to limit", triggering)

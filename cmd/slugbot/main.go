@@ -19,15 +19,18 @@ import (
 
 // Create mapping from command strings to factory functions for each command type
 var commandHandlers = map[string]func() commands.CommandHandler{
-	"arc":       func() commands.CommandHandler { return &image.ArcDistortCommand{} },
-	"barrel":    func() commands.CommandHandler { return &image.BarrelDistortCommand{} },
-	"ibarrel":   func() commands.CommandHandler { return &image.InverseBarrelDistortCommand{} },
-	"polar":     func() commands.CommandHandler { return &image.PolarDistortCommand{} },
-	"ipolar":    func() commands.CommandHandler { return &image.InversePolarDistortCommand{} },
-	".saudio":   func() commands.CommandHandler { return &audio.StableAudioCommand{} },
-	"```saudio": func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
-	"```toml":   func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
-	".slimit":   func() commands.CommandHandler { return &audio.LimitCommand{} },
+	"arc":        func() commands.CommandHandler { return &image.ArcDistortCommand{} },
+	"barrel":     func() commands.CommandHandler { return &image.BarrelDistortCommand{} },
+	"ibarrel":    func() commands.CommandHandler { return &image.InverseBarrelDistortCommand{} },
+	"polar":      func() commands.CommandHandler { return &image.PolarDistortCommand{} },
+	"ipolar":     func() commands.CommandHandler { return &image.InversePolarDistortCommand{} },
+	".saudio":    func() commands.CommandHandler { return &audio.StableAudioCommand{} },
+	"```saudio":  func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
+	"```toml":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
+	".slimit":    func() commands.CommandHandler { return &audio.LimitCommand{} },
+	".simagine":  func() commands.CommandHandler { return &image.FluxImagineCommand{} },
+	".sedit":     func() commands.CommandHandler { return &image.FluxEditCommand{} },
+	".scodi":     func() commands.CommandHandler { return &audio.CodiCommand{} },
 }
 
 const usage = `Usage: .saudio [flags] <prompt words>
@@ -44,7 +47,8 @@ Flags:
 
   --strength int
         how strongly the model follows your prompt
-        default: 7    (turning it up can actually worsen quality)
+        default: 7 for text2audio, 150 for audio2audio
+        note: higher strengths are needed for audio2audio
 
   --seed int
         RNG seed for generation; default is a random positive integer
@@ -96,7 +100,7 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 
 	parts := strings.Fields(message.Content)
 
-	if parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" {
+	if parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" {
 		return
 	}
 
@@ -189,6 +193,96 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 		return
 	}
 
+	if parts[0] == ".simagine" {
+		commandConstructor, ok := commandHandlers[".simagine"]
+		if !ok {
+			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .simagine prompt")
+			return
+		}
+		command := commandConstructor()
+		command.SetContext(session, message)
+
+		if err := command.Validate(); err != nil {
+			session.ChannelMessageSend(message.ChannelID, command.Usage())
+			slog.Error("couldn't validate Flux imagine command: %v", err)
+			return
+		}
+
+		fluxCommand, ok := command.(*image.FluxImagineCommand)
+		if !ok {
+			slog.Fatal("somehow created a non-Flux command from .simagine prompt")
+			return
+		}
+
+		if audioQueueView == nil {
+			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
+			go UpdateQueueViewCallback(&audioQueueView)
+		}
+
+		audioQueue.Enqueue(fluxCommand)
+		return
+	}
+
+	if parts[0] == ".scodi" {
+		commandConstructor, ok := commandHandlers[".scodi"]
+		if !ok {
+			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .scodi prompt")
+			return
+		}
+		command := commandConstructor()
+		command.SetContext(session, message)
+
+		if err := command.Validate(); err != nil {
+			session.ChannelMessageSend(message.ChannelID, command.Usage())
+			slog.Error("couldn't validate Codi command: %v", err)
+			return
+		}
+
+		codiCommand, ok := command.(*audio.CodiCommand)
+		if !ok {
+			slog.Fatal("somehow created a non-Codi command from .scodi prompt")
+			return
+		}
+
+		if audioQueueView == nil {
+			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
+			go UpdateQueueViewCallback(&audioQueueView)
+		}
+
+		audioQueue.Enqueue(codiCommand)
+		return
+	}
+
+	if parts[0] == ".sedit" {
+		commandConstructor, ok := commandHandlers[".sedit"]
+		if !ok {
+			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .sedit prompt")
+			return
+		}
+		command := commandConstructor()
+		command.SetContext(session, message)
+
+		if err := command.Validate(); err != nil {
+			session.ChannelMessageSend(message.ChannelID, command.Usage())
+			slog.Error("couldn't validate Flux edit command: %v", err)
+			return
+		}
+
+		fluxCommand, ok := command.(*image.FluxEditCommand)
+		if !ok {
+			slog.Fatal("somehow created a non-Flux command from .sedit prompt")
+			return
+		}
+
+		if audioQueueView == nil {
+			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
+			go UpdateQueueViewCallback(&audioQueueView)
+		}
+
+		audioQueue.Enqueue(fluxCommand)
+		return
+	}
+
 	if len(parts) < 2 {
 		session.ChannelMessageSend(message.ChannelID, "Usage: .sim <word>")
 		return
@@ -208,19 +302,40 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 	}
 }
 
+// func loadDiscordToken() (string, error) {
+// 	token, ok := os.LookupEnv("DISCORD_API_KEY")
+// 	if !ok || token == "" {
+// 		return "", fmt.Errorf("environment variable DISCORD_API_KEY is not set")
+// 	}
+// 	return token, nil
+// }
+
 func loadDiscordToken() (string, error) {
-	token, ok := os.LookupEnv("DISCORD_API_KEY")
-	if !ok || token == "" {
-		return "", fmt.Errorf("environment variable DISCORD_API_KEY is not set")
-	}
-	return token, nil
+	return os.Getenv("DISCORD_API_KEY"), nil
+	// token, err := keyring.Get("slugbot-production", "token")
+	//
+	//	if err == keyring.ErrNotFound {
+	//		fmt.Print("Enter your Discord API token:")
+	//		input, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	//		input = strings.TrimSpace(input)
+	//		if err := keyring.Set("slugbot-production", "token", input); err != nil {
+	//			return "", fmt.Errorf("couldn't save token: %w", err)
+	//		}
+	//		return input, nil
+	//	} else if err != nil {
+	//
+	//		return "", fmt.Errorf("couldn't retrieve token: %w", err)
+	//	}
+	//
+	// return token, nil
 }
 
 func main() {
-	token, err := loadDiscordToken()
-	if err != nil {
-		slog.Error("error loading Discord token, ", err)
-	}
+	//token, err := loadDiscordToken()
+	token := os.Getenv("DISCORD_API_KEY")
+	//if err != nil {
+	// slog.Error("error loading Discord token, ", err)
+	// }
 	slog.SetLevel(slog.LevelTrace)
 
 	dg, err := discordgo.New("Bot " + token)
@@ -228,6 +343,7 @@ func main() {
 		slog.Error("error creating Discord session,", err)
 		return
 	}
+	dg.Client.Timeout = 5 * time.Minute
 
 	dg.AddHandler(messageCreateHandler)
 

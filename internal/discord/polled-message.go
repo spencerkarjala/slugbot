@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"sync"
 	"time"
 
 	"slugbot/internal/io/slog"
@@ -12,6 +13,7 @@ type FilePollMessage struct {
 	Message    *Message
 	PolledFile *utils.PollableFile
 	done       chan struct{}
+	stopOnce   sync.Once
 	FilePath   string
 }
 
@@ -52,8 +54,12 @@ func (fpm *FilePollMessage) Start(initialText string) error {
 	return nil
 }
 
-// Stop halts polling and deletes the Discord message.
+// Stop halts polling and deletes the Discord message. Safe to call multiple times.
 func (fpm *FilePollMessage) Stop() error {
-	close(fpm.done)
-	return fpm.Message.Delete()
+	var err error
+	fpm.stopOnce.Do(func() {
+		close(fpm.done)
+		err = fpm.Message.Delete()
+	})
+	return err
 }

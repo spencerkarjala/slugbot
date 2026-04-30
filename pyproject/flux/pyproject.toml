@@ -1,0 +1,15 @@
+[project]
+name = "slugbot-flux"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "torch>=2.0.0",
+    "diffusers>=0.30.0",
+    "transformers>=4.40.0",
+    "accelerate>=0.30.0",
+    "sentencepiece>=0.2.0",
+    "safetensors>=0.4.0",
+    "pillow>=10.0.0",
+    "huggingface-hub>=1.4.1",
+    "bitsandbytes>=0.43.0",
+]
