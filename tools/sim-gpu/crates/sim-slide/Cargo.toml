@@ -1,0 +1,9 @@
+[package]
+name = "sim-slide"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+cudarc = { workspace = true }
+sim-gpu-core = { workspace = true }

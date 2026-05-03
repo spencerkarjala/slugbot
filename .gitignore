@@ -7,3 +7,5 @@
 *.zip
 *.wav
 *.png
+
+/tools/sim-gpu/target/

@@ -1,0 +1,10 @@
+[package]
+name = "sim-gpu-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+cudarc = { workspace = true }
+gif = { workspace = true }
+image = { workspace = true }

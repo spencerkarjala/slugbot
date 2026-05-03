@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -128,7 +129,8 @@ func UploadImage(session *discordgo.Session, channelID, filename string) error {
 	}
 	defer file.Close()
 
-	_, err = session.ChannelFileSend(channelID, "processed.jpg", file)
+	uploadName := "processed" + filepath.Ext(filename)
+	_, err = session.ChannelFileSend(channelID, uploadName, file)
 	if err != nil {
 		return fmt.Errorf("failed to send file to discord: %w", err)
 	}

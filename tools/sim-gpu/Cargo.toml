@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/sim-gpu-core", "crates/sim-slide"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+anyhow = "=1.0.102"
+cudarc = { version = "=0.19.4", default-features = false, features = ["std", "driver", "nvrtc", "cuda-13010", "fallback-dynamic-loading"] }
+gif = "=0.13.3"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+sim-gpu-core = { path = "crates/sim-gpu-core" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
