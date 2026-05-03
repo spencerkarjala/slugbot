@@ -29,10 +29,11 @@ func (c *SlideCommand) Usage() string {
 type slideOpts struct {
 	direction string
 	frames    string
+	framesSet bool
 }
 
 func parseSlideArgs(args []string) (slideOpts, error) {
-	opts := slideOpts{direction: "right", frames: "32"}
+	opts := slideOpts{direction: "right"}
 	i := 2
 	for i < len(args) {
 		switch args[i] {
@@ -53,6 +54,7 @@ func parseSlideArgs(args []string) (slideOpts, error) {
 				return opts, fmt.Errorf("--frames must be an integer: %s", args[i+1])
 			}
 			opts.frames = args[i+1]
+			opts.framesSet = true
 			i += 2
 		default:
 			return opts, fmt.Errorf("unknown argument: %s", args[i])
@@ -101,12 +103,15 @@ func (cmd *SlideCommand) Apply() error {
 	defer os.Remove(outFile)
 
 	bin := filepath.Join("tools", "sim-gpu", "target", "release", "sim-slide")
-	command := exec.Command(bin,
+	binArgs := []string{
 		"--input", inFile,
 		"--output", outFile,
 		"--direction", opts.direction,
-		"--frames", opts.frames,
-	)
+	}
+	if opts.framesSet {
+		binArgs = append(binArgs, "--frames", opts.frames)
+	}
+	command := exec.Command(bin, binArgs...)
 	if out, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("sim-slide failed: %w\nOutput: %s", err, string(out))
 	}

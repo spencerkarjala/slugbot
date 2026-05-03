@@ -56,14 +56,14 @@ impl Direction {
 struct Args {
     input: PathBuf,
     output: PathBuf,
-    frames: u32,
+    frames: Option<u32>,
     direction: Direction,
 }
 
 fn parse_args() -> Result<Args> {
     let mut input = None;
     let mut output = None;
-    let mut frames = DEFAULT_FRAMES;
+    let mut frames = None;
     let mut direction = Direction::Right;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -72,7 +72,7 @@ fn parse_args() -> Result<Args> {
             "--output" => output = it.next().map(PathBuf::from),
             "--frames" => {
                 let v = it.next().ok_or_else(|| anyhow!("--frames missing value"))?;
-                frames = v.parse().context("--frames must be a positive integer")?;
+                frames = Some(v.parse().context("--frames must be a positive integer")?);
             }
             "--direction" => {
                 let v = it.next().ok_or_else(|| anyhow!("--direction missing value"))?;
@@ -92,12 +92,31 @@ fn parse_args() -> Result<Args> {
 fn main() -> Result<()> {
     let args = parse_args()?;
 
-    let img = sim_gpu_core::load_image_rgba8(&args.input)?;
-    let src_w = img.width;
-    let src_h = img.height;
+    let input = sim_gpu_core::load_input(&args.input)?;
+
+    if input.is_animated() && args.frames.is_some() {
+        anyhow::bail!(
+            "--frames cannot be used with an animated input; frame count is fixed by the source ({})",
+            input.frames.len()
+        );
+    }
+
+    let n: u32 = if input.is_animated() {
+        input.frames.len() as u32
+    } else {
+        args.frames.unwrap_or(DEFAULT_FRAMES)
+    };
+    let src_frames = input.frames.len() as u32;
+    let src_w = input.width;
+    let src_h = input.height;
     let dst_w = src_w;
     let dst_h = src_h;
-    let n = args.frames;
+
+    let frame_bytes = (src_w as usize) * (src_h as usize) * 4;
+    let mut src_concat = Vec::with_capacity(input.frames.len() * frame_bytes);
+    for f in &input.frames {
+        src_concat.extend_from_slice(f);
+    }
 
     let ctx = CudaContext::new(0).context("creating CUDA context on device 0")?;
     let stream = ctx.default_stream();
@@ -106,8 +125,8 @@ fn main() -> Result<()> {
         .load_function("slide_kernel")
         .context("loading slide_kernel from PTX")?;
 
-    let src_gpu = stream.clone_htod(&img.pixels)?;
-    let mut dst_gpu = stream.alloc_zeros::<u8>((n * dst_w * dst_h * 4) as usize)?;
+    let src_gpu = stream.clone_htod(&src_concat)?;
+    let mut dst_gpu = stream.alloc_zeros::<u8>(n as usize * frame_bytes)?;
 
     let block = (16u32, 16u32, 1u32);
     let grid = (
@@ -126,6 +145,7 @@ fn main() -> Result<()> {
     let src_h_i = src_h as i32;
     let dst_w_i = dst_w as i32;
     let dst_h_i = dst_h as i32;
+    let src_frames_i = src_frames as i32;
 
     let mut launch = stream.launch_builder(&f);
     launch.arg(&mut dst_gpu);
@@ -136,17 +156,22 @@ fn main() -> Result<()> {
     launch.arg(&dst_h_i);
     launch.arg(&offset_x);
     launch.arg(&offset_y);
+    launch.arg(&src_frames_i);
     unsafe { launch.launch(cfg)? };
 
-    let frames = stream.clone_dtoh(&dst_gpu)?;
+    let frames_buf = stream.clone_dtoh(&dst_gpu)?;
+
+    let delays = match input.delays_centi {
+        Some(d) => d,
+        None => vec![DEFAULT_DELAY_CENTI; n as usize],
+    };
 
     sim_gpu_core::write_rgba_gif(
         &args.output,
-        &frames,
+        &frames_buf,
         dst_w as u16,
         dst_h as u16,
-        n as usize,
-        DEFAULT_DELAY_CENTI,
+        &delays,
     )?;
 
     Ok(())

@@ -12,6 +12,7 @@ import (
 
 	"slugbot/internal/commands"
 	"slugbot/internal/commands/audio"
+	"slugbot/internal/commands/debug"
 	"slugbot/internal/commands/image"
 	"slugbot/internal/exec"
 	"slugbot/internal/io/slog"
@@ -32,6 +33,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	".simagine":  func() commands.CommandHandler { return &image.FluxImagineCommand{} },
 	".sedit":     func() commands.CommandHandler { return &image.FluxEditCommand{} },
 	".scodi":     func() commands.CommandHandler { return &audio.CodiCommand{} },
+	".sdebug":    func() commands.CommandHandler { return &debug.InspectCommand{} },
 }
 
 const usage = `Usage: .saudio [flags] <prompt words>
@@ -101,7 +103,7 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 
 	parts := strings.Fields(message.Content)
 
-	if parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" {
+	if parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" && parts[0] != ".sdebug" {
 		return
 	}
 
@@ -221,6 +223,20 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 		}
 
 		audioQueue.Enqueue(fluxCommand)
+		return
+	}
+
+	if parts[0] == ".sdebug" {
+		commandConstructor, ok := commandHandlers[".sdebug"]
+		if !ok {
+			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .sdebug")
+			return
+		}
+		command := commandConstructor()
+		command.SetContext(session, message)
+		if err := command.Apply(); err != nil {
+			session.ChannelMessageSend(message.ChannelID, "Error: "+err.Error())
+		}
 		return
 	}
 
