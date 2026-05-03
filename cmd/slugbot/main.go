@@ -26,6 +26,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	"polar":      func() commands.CommandHandler { return &image.PolarDistortCommand{} },
 	"ipolar":     func() commands.CommandHandler { return &image.InversePolarDistortCommand{} },
 	"slide":      func() commands.CommandHandler { return &image.SlideCommand{} },
+	"spin":       func() commands.CommandHandler { return &image.SpinCommand{} },
 	".saudio":    func() commands.CommandHandler { return &audio.StableAudioCommand{} },
 	"```saudio":  func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
 	"```toml":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },

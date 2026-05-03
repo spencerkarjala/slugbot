@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+color_quant = { workspace = true }
 cudarc = { workspace = true }
 gif = { workspace = true }
 image = { workspace = true }

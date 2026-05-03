@@ -204,6 +204,7 @@ name = "sim-gpu-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "color_quant",
  "cudarc",
  "gif 0.13.3",
  "image",
@@ -211,6 +212,15 @@ dependencies = [
 
 [[package]]
 name = "sim-slide"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cudarc",
+ "sim-gpu-core",
+]
+
+[[package]]
+name = "sim-spin"
 version = "0.1.0"
 dependencies = [
  "anyhow",

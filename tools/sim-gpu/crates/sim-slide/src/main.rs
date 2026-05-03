@@ -93,30 +93,14 @@ fn main() -> Result<()> {
     let args = parse_args()?;
 
     let input = sim_gpu_core::load_input(&args.input)?;
-
-    if input.is_animated() && args.frames.is_some() {
-        anyhow::bail!(
-            "--frames cannot be used with an animated input; frame count is fixed by the source ({})",
-            input.frames.len()
-        );
-    }
-
-    let n: u32 = if input.is_animated() {
-        input.frames.len() as u32
-    } else {
-        args.frames.unwrap_or(DEFAULT_FRAMES)
-    };
+    let n = sim_gpu_core::resolve_frame_count(&input, args.frames, DEFAULT_FRAMES)?;
     let src_frames = input.frames.len() as u32;
     let src_w = input.width;
     let src_h = input.height;
     let dst_w = src_w;
     let dst_h = src_h;
-
     let frame_bytes = (src_w as usize) * (src_h as usize) * 4;
-    let mut src_concat = Vec::with_capacity(input.frames.len() * frame_bytes);
-    for f in &input.frames {
-        src_concat.extend_from_slice(f);
-    }
+    let src_concat = sim_gpu_core::concat_frames(&input);
 
     let ctx = CudaContext::new(0).context("creating CUDA context on device 0")?;
     let stream = ctx.default_stream();
@@ -160,12 +144,7 @@ fn main() -> Result<()> {
     unsafe { launch.launch(cfg)? };
 
     let frames_buf = stream.clone_dtoh(&dst_gpu)?;
-
-    let delays = match input.delays_centi {
-        Some(d) => d,
-        None => vec![DEFAULT_DELAY_CENTI; n as usize],
-    };
-
+    let delays = sim_gpu_core::output_delays(&input, n as usize, DEFAULT_DELAY_CENTI);
     sim_gpu_core::write_rgba_gif(
         &args.output,
         &frames_buf,
