@@ -461,7 +461,7 @@ def simple_prompt() -> None:
     }  # Overwrite default vals when specified
 
     if args["init_audio"] is not None and args["cfg_scale"] == parser.get_default("cfg_scale"):
-        args["cfg_scale"] = 125.0
+        args["cfg_scale"] = 150.0
 
     # args["cfg_scale"] = args["strength"]
     # args["cfg_scale"] = args["strength"] if args["init_audio"] is None else 150.0
