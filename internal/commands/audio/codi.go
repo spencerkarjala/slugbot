@@ -2,13 +2,8 @@ package audio
 
 import (
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
-	"path"
-	"strings"
 	"time"
 
 	"slugbot/internal/commands"
@@ -28,54 +23,6 @@ func (c *CodiCommand) Usage() string {
 	return "Usage: `.scodi` (reply to a .wav/.mp3/.flac, or have two of them in recent history)"
 }
 
-var codiAudioExts = []string{".wav", ".mp3", ".flac"}
-
-func hasAudioExt(filename string) (string, bool) {
-	lower := strings.ToLower(filename)
-	for _, ext := range codiAudioExts {
-		if strings.HasSuffix(lower, ext) {
-			return ext, true
-		}
-	}
-	return "", false
-}
-
-func extFromURL(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return ".wav"
-	}
-	if ext, ok := hasAudioExt(u.Path); ok {
-		return ext
-	}
-	return ".wav"
-}
-
-func downloadAudioFile(rawURL string) (string, error) {
-	slog.Trace("Trying to download audio from: ", rawURL)
-	resp, err := http.Get(rawURL)
-	if err != nil {
-		slog.Error("failed to download audio:", err)
-		return "", fmt.Errorf("failed to download audio input")
-	}
-	defer resp.Body.Close()
-
-	tmpf, err := os.CreateTemp("", "scodi-input-*"+extFromURL(rawURL))
-	if err != nil {
-		slog.Error("failed to create temp file:", err)
-		return "", fmt.Errorf("failed to download audio input")
-	}
-	defer tmpf.Close()
-
-	slog.Trace("Created temporary file for input: ", tmpf.Name())
-
-	if _, err := io.Copy(tmpf, resp.Body); err != nil {
-		slog.Error("failed to save audio:", err)
-		return "", fmt.Errorf("failed to download audio input")
-	}
-	return tmpf.Name(), nil
-}
-
 func (c *CodiCommand) Validate() error {
 	if c.Session == nil {
 		return fmt.Errorf("invalid session reference")
@@ -84,28 +31,6 @@ func (c *CodiCommand) Validate() error {
 		return fmt.Errorf("invalid message reference")
 	}
 	return nil
-}
-
-func filenameFromURL(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	name := path.Base(u.Path)
-	if name == "" || name == "." || name == "/" {
-		return rawURL
-	}
-	return name
-}
-
-func audioURLs(attachments []*discordgo.MessageAttachment) []string {
-	var urls []string
-	for _, att := range attachments {
-		if _, ok := hasAudioExt(att.Filename); ok {
-			urls = append(urls, att.URL)
-		}
-	}
-	return urls
 }
 
 func (c *CodiCommand) collectWavURLs() (string, string, error) {

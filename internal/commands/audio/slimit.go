@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"slugbot/internal/commands"
@@ -21,7 +20,7 @@ type LimitCommand struct {
 
 // Usage shows basic help for .slimit
 func (c *LimitCommand) Usage() string {
-	return "Usage: `.slimit` (reply to or attach a .wav file)"
+	return "Usage: `.slimit` (reply to or attach a .wav/.mp3/.flac file)"
 }
 
 func (c *LimitCommand) Validate() error {
@@ -42,13 +41,10 @@ func (c *LimitCommand) Apply() error {
 		ChannelID: c.Message.ChannelID,
 	}
 
-	// 1) find source WAV URL
+	// 1) find source audio URL
 	var srcURL string
-	for _, att := range c.Message.Attachments {
-		if strings.HasSuffix(att.Filename, ".wav") {
-			srcURL = att.URL
-			break
-		}
+	if urls := audioURLs(c.Message.Attachments); len(urls) > 0 {
+		srcURL = urls[0]
 	}
 	if srcURL == "" && c.Message.MessageReference != nil {
 		ref, err := c.Session.ChannelMessage(
@@ -56,11 +52,8 @@ func (c *LimitCommand) Apply() error {
 			c.Message.MessageReference.MessageID,
 		)
 		if err == nil {
-			for _, att := range ref.Attachments {
-				if strings.HasSuffix(att.Filename, ".wav") {
-					srcURL = att.URL
-					break
-				}
+			if urls := audioURLs(ref.Attachments); len(urls) > 0 {
+				srcURL = urls[0]
 			}
 		}
 	}
@@ -71,13 +64,8 @@ func (c *LimitCommand) Apply() error {
 				if m.ID == c.Message.ID {
 					continue
 				}
-				for _, att := range m.Attachments {
-					if strings.HasSuffix(att.Filename, ".wav") {
-						srcURL = att.URL
-						break
-					}
-				}
-				if srcURL != "" {
+				if urls := audioURLs(m.Attachments); len(urls) > 0 {
+					srcURL = urls[0]
 					break
 				}
 			}
@@ -85,12 +73,12 @@ func (c *LimitCommand) Apply() error {
 	}
 	if srcURL == "" {
 		c.Session.ChannelMessageSendReply(c.Message.ChannelID,
-			"No WAV found to limit", triggering)
+			"No .wav/.mp3/.flac found to limit", triggering)
 		return nil
 	}
 
 	// 2) download to temp file
-	tmpIn, err := downloadAndSave(srcURL)
+	tmpIn, err := downloadAudioFile(srcURL)
 	if err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
@@ -98,7 +86,7 @@ func (c *LimitCommand) Apply() error {
 
 	// 3) run limiter script
 	py_path := filepath.Join(".conda", "general-dsp", "bin", "python")
-	outFile := fmt.Sprintf("slimit-%d.wav", time.Now().Unix())
+	outFile := fmt.Sprintf("slimit-%d.flac", time.Now().Unix())
 	cmd := exec.Command(
 		py_path, "py/limiter.py",
 		"--input", tmpIn,

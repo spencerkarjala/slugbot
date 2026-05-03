@@ -9,8 +9,9 @@ Usage:
     [--threshold 0.1] [--attack_ms 5] [--release_ms 50]
 """
 import argparse
+import os
 import numpy as np
-from scipy.io import wavfile
+import soundfile as sf
 from scipy.ndimage import maximum_filter1d
 import matplotlib.pyplot as plt
 
@@ -74,15 +75,8 @@ def main():
     p.add_argument(    '--release_ms', type=float, default=50.0, help="Release time constant (ms)")
     args = p.parse_args()
 
-    # load
-    sr, data = wavfile.read(args.input)
-    orig_dtype = data.dtype
-    is_int     = np.issubdtype(orig_dtype, np.integer)
-    if is_int:
-        max_val = np.iinfo(orig_dtype).max
-        audio   = data.astype(np.float32) / max_val
-    else:
-        audio   = data.astype(np.float32)
+    # load — soundfile handles wav/flac/mp3, returns float in [-1, 1]
+    audio, sr = sf.read(args.input, always_2d=True, dtype="float32")
 
     # limit
     limited, env, gain_raw, gain = limiter(
@@ -120,15 +114,13 @@ def main():
     # plt.tight_layout()
     # plt.show()
 
-    # write output
-    if is_int:
-        out = (limited * max_val).astype(orig_dtype)
-    else:
-        out = limited
-    # flatten mono
-    if out.ndim==2 and out.shape[1]==1:
-        out = out[:,0]
-    wavfile.write(args.output, sr, out)
+    # write output — pick a subtype matching the container
+    out = limited
+    if out.ndim == 2 and out.shape[1] == 1:
+        out = out[:, 0]
+    ext = os.path.splitext(args.output)[1].lower()
+    subtype = "PCM_24" if ext == ".flac" else "FLOAT"
+    sf.write(args.output, out, sr, subtype=subtype)
 
 if __name__=="__main__":
     main()
