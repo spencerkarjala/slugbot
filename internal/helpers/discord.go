@@ -73,6 +73,147 @@ func GetMessageImageURL(message *discordgo.Message) string {
 	return ""
 }
 
+func IsGifAttachment(attachment discordgo.MessageAttachment) bool {
+	if attachment.ContentType == "image/gif" {
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(attachment.Filename), ".gif")
+}
+
+func isGifURL(rawURL string) bool {
+	if rawURL == "" {
+		return false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return strings.HasSuffix(strings.ToLower(rawURL), ".gif")
+	}
+	return strings.HasSuffix(strings.ToLower(parsed.Path), ".gif")
+}
+
+func GetGifFromEmbed(embed *discordgo.MessageEmbed) string {
+	if embed.Image != nil && isGifURL(embed.Image.URL) {
+		return embed.Image.URL
+	}
+	if embed.Thumbnail != nil {
+		if isGifURL(embed.Thumbnail.ProxyURL) {
+			return embed.Thumbnail.ProxyURL
+		}
+		if isGifURL(embed.Thumbnail.URL) {
+			return embed.Thumbnail.URL
+		}
+	}
+	if isGifURL(embed.URL) {
+		return embed.URL
+	}
+	return ""
+}
+
+func TraverseComponentTreeForGif(component discordgo.MessageComponent) string {
+	if component == nil {
+		return ""
+	}
+	switch concreteComponent := component.(type) {
+	case *discordgo.Container:
+		for _, child := range concreteComponent.Components {
+			if u := TraverseComponentTreeForGif(child); u != "" {
+				return u
+			}
+		}
+	case *discordgo.MediaGallery:
+		for _, item := range concreteComponent.Items {
+			if isGifURL(item.Media.URL) {
+				return item.Media.URL
+			}
+		}
+	}
+	return ""
+}
+
+func GetMessageGifURL(message *discordgo.Message) string {
+	for _, attachment := range message.Attachments {
+		if IsGifAttachment(*attachment) {
+			return attachment.URL
+		}
+	}
+	for _, embed := range message.Embeds {
+		if u := GetGifFromEmbed(embed); u != "" {
+			return u
+		}
+	}
+	for _, component := range message.Components {
+		if u := TraverseComponentTreeForGif(component); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+func GetGifFromReferencedMessage(session *discordgo.Session, message *discordgo.MessageCreate) (string, error) {
+	if message.MessageReference == nil {
+		return "", fmt.Errorf("message is not a reply")
+	}
+	replyMessage, err := session.ChannelMessage(message.ChannelID, message.MessageReference.MessageID)
+	if err != nil {
+		return "", fmt.Errorf("failed to fetch message that was replied to")
+	}
+	if u := GetMessageGifURL(replyMessage); u != "" {
+		return url.QueryUnescape(u)
+	}
+	return "", fmt.Errorf("no gif found in message that was replied to")
+}
+
+func GetGifFromRecentChatHistory(session *discordgo.Session, message *discordgo.MessageCreate) (string, error) {
+	messages, err := session.ChannelMessages(message.ChannelID, 50, "", "", "")
+	if err != nil {
+		return "", fmt.Errorf("failed to search recent messages for gifs")
+	}
+	for _, msg := range messages {
+		if u := GetMessageGifURL(msg); u != "" {
+			return u, nil
+		}
+	}
+	return "", fmt.Errorf("no gif found in recent chat history")
+}
+
+func GetGifReference(session *discordgo.Session, message *discordgo.MessageCreate) (string, error) {
+	if message.Author.Bot {
+		return "", fmt.Errorf("no gif found")
+	}
+	if message.MessageReference != nil {
+		return GetGifFromReferencedMessage(session, message)
+	}
+	if u, err := GetGifFromRecentChatHistory(session, message); err == nil {
+		return url.QueryUnescape(u)
+	}
+	return "", fmt.Errorf("no gif found in recent chat history")
+}
+
+func PrepareGifFiles(session *discordgo.Session, msg *discordgo.MessageCreate) (inputPath string, outputPath string, cleanup func(), err error) {
+	gifURL, err := GetGifReference(session, msg)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("error getting gif reference: %w", err)
+	}
+
+	tmpIn, err := DownloadImage(gifURL)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("error downloading gif: %w", err)
+	}
+
+	tmpOut, err := os.CreateTemp("", "out-*.gif")
+	if err != nil {
+		os.Remove(tmpIn)
+		return "", "", nil, fmt.Errorf("error creating output file: %w", err)
+	}
+	tmpOut.Close()
+
+	cleanup = func() {
+		os.Remove(tmpIn)
+		os.Remove(tmpOut.Name())
+	}
+	return tmpIn, tmpOut.Name(), cleanup, nil
+}
+
 func GetImageFromReferencedMessage(session *discordgo.Session, message *discordgo.MessageCreate) (string, error) {
 	if message.MessageReference == nil {
 		return "", fmt.Errorf("message is not a reply")

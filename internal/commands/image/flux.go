@@ -41,7 +41,7 @@ func ParseFluxArgs(args []string) (*FluxParams, error) {
 		Height:         512,
 		Steps:          4,
 		Strength:       0.75,
-		GuidanceScale:  0.0,
+		GuidanceScale:  3.5,
 		Seed:           -1,
 		Prompt:         "",
 		NegativePrompt: "",
@@ -257,7 +257,7 @@ func (c *FluxImagineCommand) Apply() error {
 
 	cmdArgs := []string{
 		"run",
-		"generate.py",
+		"generate_local.py",
 		"--prompt", params.Prompt,
 		"--output", outFile,
 		"--progress_file", progressFile,
@@ -272,7 +272,6 @@ func (c *FluxImagineCommand) Apply() error {
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 	command.Dir = "./pyproject/flux"
-	// Don't set command.Env - exec.Command inherits parent environment by default
 
 	if err := command.Run(); err != nil {
 		err = fmt.Errorf("error during image generation: %w", err)
@@ -422,7 +421,7 @@ func (c *FluxEditCommand) Apply() error {
 
 	cmdArgs := []string{
 		"run",
-		"generate.py",
+		"generate_local.py",
 		"--prompt", params.Prompt,
 		"--output", outFile,
 		"--progress_file", progressFile,
@@ -439,7 +438,6 @@ func (c *FluxEditCommand) Apply() error {
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 	command.Dir = "./pyproject/flux"
-	// Don't set command.Env - exec.Command inherits parent environment by default
 
 	if err := command.Run(); err != nil {
 		err = fmt.Errorf("error during image editing: %w", err)

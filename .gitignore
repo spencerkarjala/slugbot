@@ -9,3 +9,7 @@
 *.png
 
 /tools/sim-gpu/target/
+/pyproject/flux/flux-files/
+*.safetensors
+
+__pycache__/
