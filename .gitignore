@@ -6,6 +6,7 @@
 *.progress
 *.zip
 *.wav
+*.flac
 *.png
 
 /tools/sim-gpu/target/

@@ -29,6 +29,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	"spin":       func() commands.CommandHandler { return &image.SpinCommand{} },
 	"frametime":  func() commands.CommandHandler { return &image.FrametimeCommand{} },
 	".saudio":    func() commands.CommandHandler { return &audio.StableAudioCommand{} },
+	".saudio3":   func() commands.CommandHandler { return &audio.StableAudio3Command{} },
 	"```saudio":  func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
 	"```toml":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
 	".slimit":    func() commands.CommandHandler { return &audio.LimitCommand{} },
@@ -105,7 +106,8 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 
 	parts := strings.Fields(message.Content)
 
-	if parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" && parts[0] != ".sdebug" {
+	if !audio.StableAudio3Prefixes[parts[0]] &&
+		parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" && parts[0] != ".sdebug" {
 		return
 	}
 
@@ -151,6 +153,43 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 		}
 
 		audioQueue.Enqueue(stableAudioCommand)
+		return
+	}
+
+	if audio.StableAudio3Prefixes[parts[0]] {
+		commandConstructor, ok := commandHandlers[".saudio3"]
+		if !ok {
+			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing "+parts[0]+" prompt")
+			return
+		}
+		command := commandConstructor()
+		command.SetContext(session, message)
+
+		sa3Command, ok := command.(*audio.StableAudio3Command)
+		if !ok {
+			slog.Fatal("somehow created a non-Stable-Audio-3 command from Stable Audio 3 prompt")
+			return
+		}
+
+		if err := command.Validate(); err != nil {
+			session.ChannelMessageSend(message.ChannelID, command.Usage())
+			slog.Error("couldn't validate Stable Audio 3 command: %v", err)
+			return
+		}
+
+		sa3Command.SetPrompt(strings.Join(parts[1:], " "))
+
+		if slices.Contains(parts, "--help") || slices.Contains(parts, "-h") || slices.Contains(parts, "--usage") {
+			session.ChannelMessageSend(message.ChannelID, "```\n"+usage+"\n```")
+			return
+		}
+
+		if audioQueueView == nil {
+			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
+			go UpdateQueueViewCallback(&audioQueueView)
+		}
+
+		audioQueue.Enqueue(sa3Command)
 		return
 	}
 
