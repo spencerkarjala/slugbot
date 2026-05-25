@@ -7,6 +7,7 @@
 *.zip
 *.wav
 *.flac
+*.opus
 *.png
 
 /tools/sim-gpu/target/
@@ -14,3 +15,9 @@
 *.safetensors
 
 __pycache__/
+.venv/
+
+# Cloned upstream repo for the stable-audio-3-medium editable install. It's a
+# nested git repo (would only add as a gitlink); the loading_utils.py patch
+# isn't tracked here yet — revisit if we want to vendor it.
+/pyproject/stable-audio-3-medium/upstream/

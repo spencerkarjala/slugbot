@@ -14,9 +14,16 @@ import (
 	"slugbot/internal/commands/audio"
 	"slugbot/internal/commands/debug"
 	"slugbot/internal/commands/image"
+	"slugbot/internal/commands/macro"
 	"slugbot/internal/exec"
 	"slugbot/internal/io/slog"
+	"slugbot/internal/users"
 )
+
+// userStore is the process-wide user-record + macro store. Initialized in
+// main() before discordgo starts dispatching messages so all handlers see a
+// ready store.
+var userStore *users.Store
 
 // Create mapping from command strings to factory functions for each command type
 var commandHandlers = map[string]func() commands.CommandHandler{
@@ -37,6 +44,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	".sedit":     func() commands.CommandHandler { return &image.FluxEditCommand{} },
 	".scodi":     func() commands.CommandHandler { return &audio.CodiCommand{} },
 	".sdebug":    func() commands.CommandHandler { return &debug.InspectCommand{} },
+	".smacro":    func() commands.CommandHandler { return &macro.Command{Store: userStore} },
 }
 
 const usage = `Usage: .saudio [flags] <prompt words>
@@ -106,13 +114,33 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 
 	parts := strings.Fields(message.Content)
 
-	if !audio.StableAudio3Prefixes[parts[0]] &&
-		parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" && parts[0] != ".sdebug" {
+	_, isStableAudio3 := audio.StableAudio3Prefixes[parts[0]]
+	if !isStableAudio3 &&
+		parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" && parts[0] != ".sdebug" && parts[0] != ".smacro" {
 		return
 	}
 
 	if parts[0] == ".imagine" {
 		return
+	}
+
+	// At this point we know the message is a recognized bot command. Record
+	// the interaction and expand any !macro tokens before downstream parsing.
+	if userStore != nil {
+		if err := userStore.Touch(message.Author.ID); err != nil {
+			slog.Warn("user store touch failed: ", err)
+		}
+		// .smacro itself shouldn't be macro-expanded — the user is defining
+		// or referencing tags by name and expansion would mangle that.
+		if parts[0] != ".smacro" {
+			if macros := userStore.Macros(message.Author.ID); len(macros) > 0 {
+				expanded := users.ExpandMacros(message.Content, macros)
+				if expanded != message.Content {
+					message.Content = expanded
+					parts = strings.Fields(expanded)
+				}
+			}
+		}
 	}
 
 	if parts[0] == ".saudio" || parts[0] == ".saudiosm" {
@@ -156,7 +184,12 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 		return
 	}
 
-	if audio.StableAudio3Prefixes[parts[0]] {
+	if prefixInfo, ok := audio.StableAudio3Prefixes[parts[0]]; ok {
+		if slices.Contains(parts, "--help") || slices.Contains(parts, "-h") || slices.Contains(parts, "--usage") {
+			session.ChannelMessageSend(message.ChannelID, "```\n"+audio.StableAudio3Help+"\n```")
+			return
+		}
+
 		commandConstructor, ok := commandHandlers[".saudio3"]
 		if !ok {
 			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing "+parts[0]+" prompt")
@@ -170,6 +203,8 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 			slog.Fatal("somehow created a non-Stable-Audio-3 command from Stable Audio 3 prompt")
 			return
 		}
+		sa3Command.Size = prefixInfo.Size
+		sa3Command.Domain = prefixInfo.Domain
 
 		if err := command.Validate(); err != nil {
 			session.ChannelMessageSend(message.ChannelID, command.Usage())
@@ -178,11 +213,6 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 		}
 
 		sa3Command.SetPrompt(strings.Join(parts[1:], " "))
-
-		if slices.Contains(parts, "--help") || slices.Contains(parts, "-h") || slices.Contains(parts, "--usage") {
-			session.ChannelMessageSend(message.ChannelID, "```\n"+usage+"\n```")
-			return
-		}
 
 		if audioQueueView == nil {
 			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
@@ -271,6 +301,20 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 		commandConstructor, ok := commandHandlers[".sdebug"]
 		if !ok {
 			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .sdebug")
+			return
+		}
+		command := commandConstructor()
+		command.SetContext(session, message)
+		if err := command.Apply(); err != nil {
+			session.ChannelMessageSend(message.ChannelID, "Error: "+err.Error())
+		}
+		return
+	}
+
+	if parts[0] == ".smacro" {
+		commandConstructor, ok := commandHandlers[".smacro"]
+		if !ok {
+			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .smacro")
 			return
 		}
 		command := commandConstructor()
@@ -395,6 +439,13 @@ func main() {
 	// slog.Error("error loading Discord token, ", err)
 	// }
 	slog.SetLevel(slog.LevelTrace)
+
+	store, err := users.LoadStore("data/users.json")
+	if err != nil {
+		slog.Error("error loading user store: ", err)
+		return
+	}
+	userStore = store
 
 	dg, err := discordgo.New("Bot " + token)
 	if err != nil {

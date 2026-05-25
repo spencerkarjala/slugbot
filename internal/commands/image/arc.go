@@ -9,6 +9,7 @@ import (
 
 	"slugbot/internal/commands"
 	"slugbot/internal/helpers"
+	"slugbot/internal/media"
 )
 
 type ArcDistortCommand struct {
@@ -52,11 +53,25 @@ func (cmd *ArcDistortCommand) Apply() error {
 	args := strings.Fields(cmd.Message.Content)
 	theta, _ := strconv.ParseFloat(args[2], 64)
 
-	inFile, outFile, cleanup, err := helpers.PrepareImageFiles(cmd.Session, cmd.Message)
+	results, err := media.Find(cmd.Session, cmd.Message, []media.Request{
+		{Kinds: []media.Kind{media.KindImage, media.KindGif}, Count: 1},
+	}, media.DefaultHistoryLimit)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
+	cand := results[0][0]
+
+	inFile, inCleanup, err := media.Download(cand)
+	if err != nil {
+		return err
+	}
+	defer inCleanup()
+
+	outFile, outCleanup, err := media.MakeTempOutput(cand.Kind, cand.Filename)
+	if err != nil {
+		return err
+	}
+	defer outCleanup()
 
 	command := exec.Command(
 		"magick",

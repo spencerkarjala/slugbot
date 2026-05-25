@@ -68,8 +68,12 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=8)
     parser.add_argument("--cfg_scale", type=float, default=1.0)
     parser.add_argument("--apg_scale", type=float, default=1.0)
+    parser.add_argument("--init_noise_level", type=float, default=0.7)
     parser.add_argument("--seed", type=int, default=-1)
     parser.add_argument("--init_audio", default=None)
+    parser.add_argument("--inpaint_audio", default=None)
+    parser.add_argument("--inpaint_start", type=float, default=None)
+    parser.add_argument("--inpaint_end", type=float, default=None)
     parser.add_argument("--progress_file", default=None)
     args = parser.parse_args()
 
@@ -104,6 +108,12 @@ def main() -> None:
         waveform, sr = torchaudio.load(args.init_audio)
         init_audio = (sr, waveform)
 
+    inpaint_audio = None
+    if args.inpaint_audio:
+        print(f"Loading inpaint audio from '{args.inpaint_audio}'", flush=True)
+        waveform, sr = torchaudio.load(args.inpaint_audio)
+        inpaint_audio = (sr, waveform)
+
     negative_prompt = args.negative_prompt or None
 
     print(
@@ -120,6 +130,10 @@ def main() -> None:
         apg_scale=args.apg_scale,
         seed=seed,
         init_audio=init_audio,
+        init_noise_level=args.init_noise_level,
+        inpaint_audio=inpaint_audio,
+        inpaint_mask_start_seconds=args.inpaint_start,
+        inpaint_mask_end_seconds=args.inpaint_end,
     )
 
     # generate() returns shape [batch, channels, samples]; batch_size defaults to 1.

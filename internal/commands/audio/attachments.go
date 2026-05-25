@@ -14,7 +14,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
-var audioExts = []string{".wav", ".mp3", ".flac"}
+var audioExts = []string{".wav", ".mp3", ".flac", ".opus"}
 
 func hasAudioExt(filename string) (string, bool) {
 	lower := strings.ToLower(filename)
