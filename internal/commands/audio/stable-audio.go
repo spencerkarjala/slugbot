@@ -38,6 +38,10 @@ type StableAudioParams struct {
 var whitespaceRegex = regexp.MustCompile(`\s+`)
 var forwardSlashRegex = regexp.MustCompile(`/`)
 
+// filenameUnsafeRegex strips characters that ffmpeg/libsndfile misread as a URL
+// protocol prefix — e.g. the colon in "3:28" errors with "Protocol not found".
+var filenameUnsafeRegex = regexp.MustCompile(`[:?]`)
+
 // SetContext captures Discord context and extracts the prompt text.
 func (c *StableAudioCommand) SetContext(s *discordgo.Session, m *discordgo.MessageCreate) {
 	c.Command.SetContext(s, m)
@@ -196,6 +200,7 @@ func makeFilename(params *StableAudioParams, timestamp int64) string {
 	}
 	baseString := whitespaceRegex.ReplaceAllString(combinedStr, "-")
 	baseString = forwardSlashRegex.ReplaceAllString(baseString, "")
+	baseString = filenameUnsafeRegex.ReplaceAllString(baseString, "-")
 
 	return fmt.Sprintf("saudio-%s-%d.wav", baseString, timestamp)
 }
