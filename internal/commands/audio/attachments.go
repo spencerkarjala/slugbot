@@ -59,6 +59,58 @@ func audioURLs(attachments []*discordgo.MessageAttachment) []string {
 	return urls
 }
 
+// collectTwoAudioURLs returns the two most-recent audio attachment URLs
+// reachable from the trigger message, treating sources as an ordered queue:
+//  1. attachments of the replied-to message (top-to-bottom), if any
+//  2. attachments of recent channel history (newest message first, then
+//     that message's attachments top-to-bottom), skipping the trigger and
+//     the replied-to message
+//
+// Returns (urlA, urlB) where urlA is the most recent, urlB the next.
+// Used by .scodi and by .saudio3test mix.
+func collectTwoAudioURLs(session *discordgo.Session, message *discordgo.MessageCreate) (string, string, error) {
+	triggerID := message.ID
+	var refID string
+	if message.MessageReference != nil {
+		refID = message.MessageReference.MessageID
+	}
+
+	var queue []string
+
+	if refID != "" {
+		ref, err := session.ChannelMessage(message.ChannelID, refID)
+		if err != nil {
+			return "", "", fmt.Errorf("could not fetch replied-to message: %w", err)
+		}
+		queue = append(queue, audioURLs(ref.Attachments)...)
+		if len(queue) >= 2 {
+			return queue[0], queue[1], nil
+		}
+	}
+
+	msgs, err := session.ChannelMessages(message.ChannelID, 50, "", "", "")
+	if err != nil {
+		return "", "", fmt.Errorf("could not fetch chat history: %w", err)
+	}
+	for _, m := range msgs {
+		if m.ID == triggerID || (refID != "" && m.ID == refID) {
+			continue
+		}
+		queue = append(queue, audioURLs(m.Attachments)...)
+		if len(queue) >= 2 {
+			return queue[0], queue[1], nil
+		}
+	}
+
+	if refID != "" && len(queue) == 0 {
+		return "", "", fmt.Errorf("replied-to message has no .wav, .mp3, or .flac attachment")
+	}
+	if refID != "" {
+		return "", "", fmt.Errorf("could not find a second .wav/.mp3/.flac in recent chat history")
+	}
+	return "", "", fmt.Errorf("need two .wav/.mp3/.flac files in recent chat history (found %d)", len(queue))
+}
+
 func downloadAudioFile(rawURL string) (string, error) {
 	slog.Trace("Trying to download audio from: ", rawURL)
 	resp, err := http.Get(rawURL)

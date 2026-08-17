@@ -1,0 +1,20 @@
+name: ocrmask
+channels:
+  - pytorch
+  - nvidia
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10
+  # GPU PyTorch (CUDA 12.1 runtime bundled)
+  - pytorch=2.3.*
+  - torchvision=0.18.*
+  - torchaudio=2.3.*
+  - pytorch-cuda=12.1
+  # libs
+  - numpy>=1.24
+  - pillow>=10
+  - opencv>=4.9
+  - pip
+  - pip:
+      - easyocr>=1.7

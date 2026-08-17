@@ -34,56 +34,7 @@ func (c *CodiCommand) Validate() error {
 }
 
 func (c *CodiCommand) collectWavURLs() (string, string, error) {
-	triggerID := c.Message.ID
-	var refID string
-	if c.Message.MessageReference != nil {
-		refID = c.Message.MessageReference.MessageID
-	}
-
-	if refID != "" {
-		ref, err := c.Session.ChannelMessage(c.Message.ChannelID, refID)
-		if err != nil {
-			return "", "", fmt.Errorf("could not fetch replied-to message: %w", err)
-		}
-		urls := audioURLs(ref.Attachments)
-		if len(urls) >= 2 {
-			return urls[0], urls[1], nil
-		}
-		if len(urls) == 0 {
-			return "", "", fmt.Errorf("replied-to message has no .wav, .mp3, or .flac attachment")
-		}
-		msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, "", "", "")
-		if err != nil {
-			return "", "", fmt.Errorf("could not fetch chat history: %w", err)
-		}
-		for _, m := range msgs {
-			if m.ID == triggerID || m.ID == refID {
-				continue
-			}
-			if more := audioURLs(m.Attachments); len(more) > 0 {
-				return urls[0], more[0], nil
-			}
-		}
-		return "", "", fmt.Errorf("could not find a second .wav/.mp3/.flac in recent chat history")
-	}
-
-	msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, "", "", "")
-	if err != nil {
-		return "", "", fmt.Errorf("could not fetch chat history: %w", err)
-	}
-	var found []string
-	for _, m := range msgs {
-		if m.ID == triggerID {
-			continue
-		}
-		for _, u := range audioURLs(m.Attachments) {
-			found = append(found, u)
-			if len(found) == 2 {
-				return found[0], found[1], nil
-			}
-		}
-	}
-	return "", "", fmt.Errorf("need two .wav/.mp3/.flac files in recent chat history (found %d)", len(found))
+	return collectTwoAudioURLs(c.Session, c.Message)
 }
 
 func (cmd *CodiCommand) Apply() error {

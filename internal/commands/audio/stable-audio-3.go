@@ -57,13 +57,13 @@ const StableAudio3Help = `Stable Audio 3 medium:
 
 Flags:
   -b  --base              un-post-trained base variant
-  -c  --strength N        cfg_scale; default 3 (tuned) or 7 (base)
+  -s  --strength N        cfg_scale; default 3 (tuned) or 7 (base)
   -a  --apg N             apg_scale; default 1 (full APG); 0 = vanilla CFG
   -A  --amount N          audio2audio variation [0,1]; default 0.45 (0=preserve, 1=discard)
   -e  --extend N          with audio, append N seconds (mutually exclusive with --length)
   -i  --inpaint S:E       with audio, regen [S,E] second window. Decimals OK
   -l  --length S          clip length in seconds (default 30)
-  -s  --steps N           diffusion steps; default 8 (tuned) or 50 (base)
+  -t  --steps N           diffusion steps; default 8 (tuned) or 50 (base)
   -S  --seed N            fixed RNG seed (default random)
   -m  --sampler NAME      pingpong (default), euler, dpmpp, rk4
   -n  --negative <words>  rest of line becomes the negative prompt
@@ -89,20 +89,25 @@ type StableAudio3Params struct {
 	Amount         float64
 	Prompt         string
 	NegativePrompt string
-	Seed           int64
-	Steps          int64
-	Sampler        string
-	Base           bool
-	Raw            bool
-	ExtendLength   float64
-	ExtendSet      bool
-	InpaintStart   float64
-	InpaintEnd     float64
-	InpaintSet     bool
-	Variant        StableAudio3Variant
-	StrengthSet    bool
-	StepsSet       bool
-	LengthSet      bool
+	// PositivePrompts / NegativePrompts hold the per-segment prompts from the
+	// ++ / -- syntax. Prompt / NegativePrompt remain the ", "-joined forms for
+	// the small runner and display. The medium runner uses the lists directly.
+	PositivePrompts []string
+	NegativePrompts []string
+	Seed            int64
+	Steps           int64
+	Sampler         string
+	Base            bool
+	Raw             bool
+	ExtendLength    float64
+	ExtendSet       bool
+	InpaintStart    float64
+	InpaintEnd      float64
+	InpaintSet      bool
+	Variant         StableAudio3Variant
+	StrengthSet     bool
+	StepsSet        bool
+	LengthSet       bool
 }
 
 // Maximum duration each model size was trained on, per Stability's published spec.
@@ -221,8 +226,26 @@ func ParseStableAudio3Args(args []string, size, domain string) (*StableAudio3Par
 	}
 
 	i := 0
-	var prompt, negativePrompt []string
-	collectNegative := false
+	// Prompts are collected as ordered segments. The line starts as one positive
+	// segment; a standalone `++` token starts a new positive segment, `--` starts
+	// a negative one, and `\++`/`\--` are literal `++`/`--` inside a segment.
+	// `--negative`/`-n` behaves like `--`. Each segment becomes its own prompt so
+	// the medium runner can attend to multiple prompts at once.
+	var positives, negatives []string
+	var seg []string
+	negTarget := false
+	flushSeg := func() {
+		if len(seg) == 0 {
+			return
+		}
+		joined := strings.Join(seg, " ")
+		if negTarget {
+			negatives = append(negatives, joined)
+		} else {
+			positives = append(positives, joined)
+		}
+		seg = nil
+	}
 	for i < len(args) {
 		switch args[i] {
 		case "--length", "-l":
@@ -237,7 +260,7 @@ func ParseStableAudio3Args(args []string, size, domain string) (*StableAudio3Par
 			params.LengthSet = true
 			i += 2
 
-		case "--strength", "-c":
+		case "--strength", "-s":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("missing value for --strength")
 			}
@@ -282,7 +305,7 @@ func ParseStableAudio3Args(args []string, size, domain string) (*StableAudio3Par
 			params.Seed = v
 			i += 2
 
-		case "--steps", "-s":
+		case "--steps", "-t":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("missing value for --steps")
 			}
@@ -347,14 +370,24 @@ func ParseStableAudio3Args(args []string, size, domain string) (*StableAudio3Par
 			i += 2
 
 		case "--negative", "-n":
-			collectNegative = true
+			flushSeg()
+			negTarget = true
 			i++
 
 		default:
-			if !collectNegative {
-				prompt = append(prompt, args[i])
-			} else {
-				negativePrompt = append(negativePrompt, args[i])
+			switch args[i] {
+			case "++":
+				flushSeg()
+				negTarget = false
+			case "--":
+				flushSeg()
+				negTarget = true
+			case `\++`:
+				seg = append(seg, "++")
+			case `\--`:
+				seg = append(seg, "--")
+			default:
+				seg = append(seg, args[i])
 			}
 			i++
 		}
@@ -407,8 +440,13 @@ func ParseStableAudio3Args(args []string, size, domain string) (*StableAudio3Par
 		}
 	}
 
-	params.Prompt = strings.Join(prompt, " ")
-	params.NegativePrompt = strings.Join(negativePrompt, " ")
+	flushSeg()
+	params.PositivePrompts = positives
+	params.NegativePrompts = negatives
+	// Back-compat single-string forms, used by the small runner, the output
+	// filename, the TrackType prefix and logging. Multiple segments join with ", ".
+	params.Prompt = strings.Join(positives, ", ")
+	params.NegativePrompt = strings.Join(negatives, ", ")
 
 	if params.Prompt == "" {
 		return nil, fmt.Errorf("prompt is empty")
@@ -457,17 +495,19 @@ func probeAudioDuration(path string) (float64, error) {
 
 // stableAudio3RunOptions captures everything needed to invoke generate.py once.
 type stableAudio3RunOptions struct {
-	Variant        StableAudio3Variant
-	Prompt         string
-	NegativePrompt string
-	OutputFile     string // relative to projectDir
-	ProgressFile   string
-	Strength       float64
-	APG            float64
-	Amount         float64
-	Length         float64
-	Seed           int64
-	Steps          int64
+	Variant         StableAudio3Variant
+	Prompt          string
+	NegativePrompt  string
+	PositivePrompts []string // medium runner: multi-prompt conditioning
+	NegativePrompts []string
+	OutputFile      string // relative to projectDir
+	ProgressFile    string
+	Strength        float64
+	APG             float64
+	Amount          float64
+	Length          float64
+	Seed            int64
+	Steps           int64
 
 	InitAudioPath    string
 	InpaintAudioPath string
@@ -479,8 +519,22 @@ func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions) err
 	cmdArgs := []string{
 		"run", "generate.py",
 		"--model", string(opts.Variant),
-		"--prompt", opts.Prompt,
-		"--negative_prompt", opts.NegativePrompt,
+	}
+	// The medium runner accepts repeatable --prompt/--negative_prompt and attends
+	// to all of them at once. The small runner only understands a single prompt,
+	// so fall back to the ", "-joined forms there.
+	isMedium := opts.Variant == StableAudio3Medium || opts.Variant == StableAudio3MediumBase
+	if isMedium && len(opts.PositivePrompts) > 0 {
+		for _, p := range opts.PositivePrompts {
+			cmdArgs = append(cmdArgs, "--prompt", p)
+		}
+		for _, n := range opts.NegativePrompts {
+			cmdArgs = append(cmdArgs, "--negative_prompt", n)
+		}
+	} else {
+		cmdArgs = append(cmdArgs, "--prompt", opts.Prompt, "--negative_prompt", opts.NegativePrompt)
+	}
+	cmdArgs = append(cmdArgs,
 		"--output", opts.OutputFile,
 		"--cfg_scale", fmt.Sprintf("%0.2f", opts.Strength),
 		"--apg_scale", fmt.Sprintf("%0.2f", opts.APG),
@@ -488,7 +542,7 @@ func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions) err
 		"--length", fmt.Sprintf("%0.2f", opts.Length),
 		"--seed", fmt.Sprintf("%d", opts.Seed),
 		"--steps", fmt.Sprintf("%d", opts.Steps),
-	}
+	)
 	if opts.ProgressFile != "" {
 		cmdArgs = append(cmdArgs, "--progress_file", opts.ProgressFile)
 	}
@@ -665,15 +719,17 @@ func (cmd *StableAudio3Command) Apply() error {
 
 	// Build the base run options shared across all modes.
 	baseOpts := stableAudio3RunOptions{
-		Variant:        params.Variant,
-		Prompt:         params.Prompt,
-		NegativePrompt: params.NegativePrompt,
-		ProgressFile:   progressFile,
-		Strength:       params.Strength,
-		APG:            params.APG,
-		Amount:         params.Amount,
-		Seed:           params.Seed,
-		Steps:          params.Steps,
+		Variant:         params.Variant,
+		Prompt:          params.Prompt,
+		NegativePrompt:  params.NegativePrompt,
+		PositivePrompts: params.PositivePrompts,
+		NegativePrompts: params.NegativePrompts,
+		ProgressFile:    progressFile,
+		Strength:        params.Strength,
+		APG:             params.APG,
+		Amount:          params.Amount,
+		Seed:            params.Seed,
+		Steps:           params.Steps,
 	}
 
 	// runOne fires a single subprocess and translates failures into a user-facing reply.

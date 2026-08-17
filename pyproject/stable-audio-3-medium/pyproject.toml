@@ -1,0 +1,16 @@
+[project]
+name = "stable-audio-3-medium"
+version = "0.1.0"
+description = "Experimental Stable Audio 3 Medium runner: split text encoder + INT8 quantized DiT to fit 10 GB VRAM"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "stable-audio-3",
+    # Flash Attention 2 — Stable Audio 3 Medium uses it for the DiT transformer
+    # and falls back to slower stock attention otherwise. The Dao-AILab release
+    # wheel matches torch 2.7.1+cu126 (cxx11abi=True) on linux x86_64.
+    "flash-attn==2.8.3",
+]
+
+[tool.uv.sources]
+stable-audio-3 = { path = "./upstream", editable = true }
+flash-attn = { url = "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.7cxx11abiTRUE-cp312-cp312-linux_x86_64.whl" }

@@ -27,24 +27,27 @@ var userStore *users.Store
 
 // Create mapping from command strings to factory functions for each command type
 var commandHandlers = map[string]func() commands.CommandHandler{
-	"arc":        func() commands.CommandHandler { return &image.ArcDistortCommand{} },
-	"barrel":     func() commands.CommandHandler { return &image.BarrelDistortCommand{} },
-	"ibarrel":    func() commands.CommandHandler { return &image.InverseBarrelDistortCommand{} },
-	"polar":      func() commands.CommandHandler { return &image.PolarDistortCommand{} },
-	"ipolar":     func() commands.CommandHandler { return &image.InversePolarDistortCommand{} },
-	"slide":      func() commands.CommandHandler { return &image.SlideCommand{} },
-	"spin":       func() commands.CommandHandler { return &image.SpinCommand{} },
-	"frametime":  func() commands.CommandHandler { return &image.FrametimeCommand{} },
-	".saudio":    func() commands.CommandHandler { return &audio.StableAudioCommand{} },
-	".saudio3":   func() commands.CommandHandler { return &audio.StableAudio3Command{} },
-	"```saudio":  func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
-	"```toml":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
-	".slimit":    func() commands.CommandHandler { return &audio.LimitCommand{} },
-	".simagine":  func() commands.CommandHandler { return &image.FluxImagineCommand{} },
-	".sedit":     func() commands.CommandHandler { return &image.FluxEditCommand{} },
-	".scodi":     func() commands.CommandHandler { return &audio.CodiCommand{} },
-	".sdebug":    func() commands.CommandHandler { return &debug.InspectCommand{} },
-	".smacro":    func() commands.CommandHandler { return &macro.Command{Store: userStore} },
+	"arc":          func() commands.CommandHandler { return &image.ArcDistortCommand{} },
+	"crop":         func() commands.CommandHandler { return &image.CropCommand{} },
+	"barrel":       func() commands.CommandHandler { return &image.BarrelDistortCommand{} },
+	"ibarrel":      func() commands.CommandHandler { return &image.InverseBarrelDistortCommand{} },
+	"polar":        func() commands.CommandHandler { return &image.PolarDistortCommand{} },
+	"ipolar":       func() commands.CommandHandler { return &image.InversePolarDistortCommand{} },
+	"slide":        func() commands.CommandHandler { return &image.SlideCommand{} },
+	"spin":         func() commands.CommandHandler { return &image.SpinCommand{} },
+	"frametime":    func() commands.CommandHandler { return &image.FrametimeCommand{} },
+	".saudio":      func() commands.CommandHandler { return &audio.StableAudioCommand{} },
+	".saudio3":     func() commands.CommandHandler { return &audio.StableAudio3Command{} },
+	"```saudio":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
+	"```toml":      func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
+	".slimit":      func() commands.CommandHandler { return &audio.LimitCommand{} },
+	".simagine":    func() commands.CommandHandler { return &image.FluxImagineCommand{} },
+	".sedit":       func() commands.CommandHandler { return &image.FluxEditCommand{} },
+	".scodi":       func() commands.CommandHandler { return &audio.CodiCommand{} },
+	".scodi2":      func() commands.CommandHandler { return &audio.Codi2Command{} },
+	".saudio3test": func() commands.CommandHandler { return &audio.StableAudio3TestCommand{} },
+	".sdebug":      func() commands.CommandHandler { return &debug.InspectCommand{} },
+	".smacro":      func() commands.CommandHandler { return &macro.Command{Store: userStore} },
 }
 
 const usage = `Usage: .saudio [flags] <prompt words>
@@ -116,7 +119,7 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 
 	_, isStableAudio3 := audio.StableAudio3Prefixes[parts[0]]
 	if !isStableAudio3 &&
-		parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" && parts[0] != ".sdebug" && parts[0] != ".smacro" {
+		parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" && parts[0] != ".scodi2" && parts[0] != ".saudio3test" && parts[0] != ".sdebug" && parts[0] != ".smacro" {
 		return
 	}
 
@@ -352,6 +355,66 @@ func messageCreateHandler(session *discordgo.Session, message *discordgo.Message
 		}
 
 		audioQueue.Enqueue(codiCommand)
+		return
+	}
+
+	if parts[0] == ".scodi2" {
+		commandConstructor, ok := commandHandlers[".scodi2"]
+		if !ok {
+			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .scodi2 prompt")
+			return
+		}
+		command := commandConstructor()
+		command.SetContext(session, message)
+
+		if err := command.Validate(); err != nil {
+			session.ChannelMessageSend(message.ChannelID, command.Usage())
+			slog.Error("couldn't validate Codi2 command: %v", err)
+			return
+		}
+
+		codi2Command, ok := command.(*audio.Codi2Command)
+		if !ok {
+			slog.Fatal("somehow created a non-Codi2 command from .scodi2 prompt")
+			return
+		}
+
+		if audioQueueView == nil {
+			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
+			go UpdateQueueViewCallback(&audioQueueView)
+		}
+
+		audioQueue.Enqueue(codi2Command)
+		return
+	}
+
+	if parts[0] == ".saudio3test" {
+		commandConstructor, ok := commandHandlers[".saudio3test"]
+		if !ok {
+			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .saudio3test prompt")
+			return
+		}
+		command := commandConstructor()
+		command.SetContext(session, message)
+
+		if err := command.Validate(); err != nil {
+			session.ChannelMessageSend(message.ChannelID, command.Usage())
+			slog.Error("couldn't validate saudio3test command: %v", err)
+			return
+		}
+
+		saudio3testCommand, ok := command.(*audio.StableAudio3TestCommand)
+		if !ok {
+			slog.Fatal("somehow created a non-saudio3test command from .saudio3test prompt")
+			return
+		}
+
+		if audioQueueView == nil {
+			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
+			go UpdateQueueViewCallback(&audioQueueView)
+		}
+
+		audioQueue.Enqueue(saudio3testCommand)
 		return
 	}
 
