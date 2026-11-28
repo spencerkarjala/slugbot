@@ -106,8 +106,7 @@ func UpdateQueueViewCallback(view *exec.TaskQueueView) {
 }
 
 func getCommandList() string {
-	sim := []string{"help"}
-	var standalone, blocks []string
+	var sim, standalone, blocks []string
 	for name := range commandHandlers {
 		switch {
 		case strings.HasPrefix(name, "."):

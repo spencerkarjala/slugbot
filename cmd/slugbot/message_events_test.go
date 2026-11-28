@@ -44,6 +44,7 @@ func TestCommandListReply(t *testing.T) {
 		require.Len(t, groups, 3)
 		require.True(t, strings.HasPrefix(groups[0], "**.sim**\n"))
 		require.Contains(t, groups[0], "`magik`")
+		require.NotContains(t, reply.Content, "`help`")
 		require.NotContains(t, groups[0], "`.")
 		require.True(t, strings.HasPrefix(groups[1], "**Standalone**\n"))
 		require.Contains(t, groups[1], "`.simagine`")
