@@ -17,12 +17,17 @@ func TestRetimeWebPChunkBounds(t *testing.T) {
 	data = append(data, make([]byte, 16)...)
 	binary.LittleEndian.PutUint32(data[4:], uint32(len(data)-8))
 	require.NoError(t, os.WriteFile(v.Path, data, 0600))
-	require.NoError(t, v.SetFrameTime(0x123456))
-	got, err := os.ReadFile(v.Output)
-	require.NoError(t, err)
-	want := append([]byte(nil), data...)
-	copy(want[len(want)-4:], []byte{0x56, 0x34, 0x12})
-	require.Equal(t, want, got)
+	for _, tc := range []struct{ requested, wantMS int }{
+		{1, 11}, {10, 11}, {11, 11}, {12, 12}, {30, 30}, {60, 60}, {0x123456, 0x123456},
+	} {
+		require.NoError(t, v.SetFrameTime(tc.requested))
+		got, err := os.ReadFile(v.Output)
+		require.NoError(t, err)
+		want := append([]byte(nil), data...)
+		copy(want[len(want)-4:], []byte{byte(tc.wantMS), byte(tc.wantMS >> 8), byte(tc.wantMS >> 16)})
+		require.Equal(t, want, got, "requested %d ms", tc.requested)
+	}
+	require.Error(t, v.SetFrameTime(0))
 	require.Error(t, v.SetFrameTime(1<<24))
 
 	// A truncated file and a chunk extending past the declared RIFF boundary.

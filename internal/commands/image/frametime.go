@@ -15,7 +15,7 @@ type FrametimeCommand struct {
 }
 
 func (c *FrametimeCommand) Usage() string {
-	return "`.sim frametime <ms>` sets the duration of each frame in an animation or video. Use a positive whole number of milliseconds.\n" +
+	return "`.sim frametime <ms>` sets each frame's duration in milliseconds. Use a positive whole number. Animated WebP uses a minimum of 11 ms.\n" +
 		"`.sim frametime 50` plays at 20 fps."
 }
 

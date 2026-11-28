@@ -62,15 +62,15 @@ func TestMagikCommand(t *testing.T) {
 	data := runImageCommand(t, ".sim magik", "input.gif", "processed.webp", input.Bytes())
 	checkWebP(t, data, 31, 19, 4, []float64{0.07, 0.19})
 
-	// Exercise the native encoder and the timing-only path with a sub-10 ms delay.
+	// Both the encoder and the timing-only path use Discord's playback minimum.
 	fromGIF := runImageCommand(t, ".sim frametime 1", "input.gif", "processed.webp", input.Bytes())
-	checkWebP(t, fromGIF, 31, 19, 4, []float64{0.001, 0.001})
+	checkWebP(t, fromGIF, 31, 19, 4, []float64{0.011, 0.011})
 	var retimed []byte
 	t.Run("retime existing WebP without external tools", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 		retimed = runImageCommand(t, ".sim frametime 1", "processed.webp", "processed.webp", data)
 	})
-	checkWebP(t, retimed, 31, 19, 4, []float64{0.001, 0.001})
+	checkWebP(t, retimed, 31, 19, 4, []float64{0.011, 0.011})
 	require.Len(t, retimed, len(data))
 	changed := 0
 	for i := range data {

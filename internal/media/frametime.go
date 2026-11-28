@@ -15,11 +15,15 @@ func (v *VideoFile) SetFrameTime(ms int) error {
 	if ms <= 0 || int64(ms) > math.MaxInt64/int64(time.Millisecond) {
 		return fmt.Errorf("invalid frame duration %d ms", ms)
 	}
-	if v.Kind == KindGif && ms > maxWebPFrameMS {
-		return fmt.Errorf("WebP frames support at most %d ms", maxWebPFrameMS)
-	}
-	if v.Kind == KindGif && v.nativeAnimation == "webp" {
-		return retimeWebP(v.Path, v.Output, ms)
+	if v.Kind == KindGif {
+		if ms > maxWebPFrameMS {
+			return fmt.Errorf("WebP frames support at most %d ms", maxWebPFrameMS)
+		}
+		// Chromium displays animated-image delays of 10 ms or less as 100 ms.
+		ms = max(ms, 11)
+		if v.nativeAnimation == "webp" {
+			return retimeWebP(v.Path, v.Output, ms)
+		}
 	}
 
 	data, err := v.GetData()
