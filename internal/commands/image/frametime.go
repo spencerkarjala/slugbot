@@ -3,13 +3,12 @@ package image
 import (
 	"errors"
 	"fmt"
-	"image/gif"
-	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"slugbot/internal/commands"
-	"slugbot/internal/helpers"
+	"slugbot/internal/media"
 )
 
 type FrametimeCommand struct {
@@ -44,44 +43,16 @@ func (cmd *FrametimeCommand) Apply() error {
 
 	args := strings.Fields(cmd.Message.Content)
 	ms, _ := strconv.Atoi(args[2])
-	delayCs := ms / 10
-	if delayCs < 1 {
-		delayCs = 1
-	}
-
-	inFile, outFile, cleanup, err := helpers.PrepareGifFiles(cmd.Session, cmd.Message)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	inF, err := os.Open(inFile)
-	if err != nil {
-		return fmt.Errorf("failed to open input: %w", err)
-	}
-	defer inF.Close()
-
-	g, err := gif.DecodeAll(inF)
-	if err != nil {
-		return fmt.Errorf("failed to decode gif (input must be a .gif): %w", err)
-	}
-
-	for i := range g.Delay {
-		g.Delay[i] = delayCs
-	}
-
-	outF, err := os.Create(outFile)
-	if err != nil {
-		return fmt.Errorf("failed to create output: %w", err)
-	}
-	if err := gif.EncodeAll(outF, g); err != nil {
-		outF.Close()
-		return fmt.Errorf("failed to encode gif: %w", err)
-	}
-	outF.Close()
-
-	if err = helpers.UploadImage(cmd.Session, cmd.Message.ChannelID, outFile); err != nil {
-		return fmt.Errorf("error uploading image: %w", err)
-	}
-	return nil
+	return applyVisual(&cmd.Command, "change frame timing", func(f *media.VideoFile) (*media.FrameData, error) {
+		data, err := f.GetData()
+		if err != nil {
+			return nil, err
+		}
+		edited := *data
+		edited.Durations = make([]time.Duration, len(data.Durations))
+		for i := range edited.Durations {
+			edited.Durations[i] = time.Duration(ms) * time.Millisecond
+		}
+		return &edited, nil
+	}, media.KindGif, media.KindVideo)
 }

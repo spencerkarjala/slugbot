@@ -3,14 +3,11 @@ package image
 import (
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"slugbot/internal/commands"
-	"slugbot/internal/helpers"
+	"slugbot/internal/media"
 )
 
 type SpinCommand struct {
@@ -28,7 +25,6 @@ func (c *SpinCommand) Usage() string {
 type spinOpts struct {
 	direction string
 	frames    string
-	framesSet bool
 }
 
 func parseSpinArgs(args []string) (spinOpts, error) {
@@ -53,7 +49,6 @@ func parseSpinArgs(args []string) (spinOpts, error) {
 				return opts, fmt.Errorf("--frames must be an integer: %s", args[i+1])
 			}
 			opts.frames = args[i+1]
-			opts.framesSet = true
 			i += 2
 		default:
 			return opts, fmt.Errorf("unknown argument: %s", args[i])
@@ -87,36 +82,7 @@ func (cmd *SpinCommand) Apply() error {
 	args := strings.Fields(cmd.Message.Content)
 	opts, _ := parseSpinArgs(args)
 
-	inFile, _, cleanup, err := helpers.PrepareImageFiles(cmd.Session, cmd.Message)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	gifTmp, err := os.CreateTemp("", "spin-*.gif")
-	if err != nil {
-		return fmt.Errorf("failed to create gif output: %w", err)
-	}
-	gifTmp.Close()
-	outFile := gifTmp.Name()
-	defer os.Remove(outFile)
-
-	bin := filepath.Join("tools", "sim-gpu", "target", "release", "sim-spin")
-	binArgs := []string{
-		"--input", inFile,
-		"--output", outFile,
-		"--direction", opts.direction,
-	}
-	if opts.framesSet {
-		binArgs = append(binArgs, "--frames", opts.frames)
-	}
-	command := exec.Command(bin, binArgs...)
-	if out, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("sim-spin failed: %w\nOutput: %s", err, string(out))
-	}
-
-	if err = helpers.UploadImage(cmd.Session, cmd.Message.ChannelID, outFile); err != nil {
-		return fmt.Errorf("error uploading image: %w", err)
-	}
-	return nil
+	return applyVisual(&cmd.Command, "spin", func(f *media.VideoFile) (*media.FrameData, error) {
+		return animateGPU(f, "spin", opts.direction, opts.frames)
+	})
 }

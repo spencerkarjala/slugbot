@@ -3,13 +3,11 @@ package image
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"slugbot/internal/commands"
-	"slugbot/internal/helpers"
 	"slugbot/internal/media"
 )
 
@@ -85,84 +83,20 @@ func (cmd *CropCommand) Apply() error {
 	args := strings.Fields(cmd.Message.Content)
 	width, height, _ := parseCropSize(args)
 
-	results, err := media.Find(cmd.Session, cmd.Message, []media.Request{
-		{Kinds: []media.Kind{media.KindImage, media.KindGif, media.KindVideo}, Count: 1},
-	}, media.DefaultHistoryLimit)
-	if err != nil {
-		return err
-	}
-	cand := results[0][0]
-
-	inFile, inCleanup, err := media.Download(cand)
-	if err != nil {
-		return err
-	}
-	defer inCleanup()
-
-	outFile, outCleanup, err := media.MakeTempOutput(cand.Kind, cand.Filename)
-	if err != nil {
-		return err
-	}
-	defer outCleanup()
-
-	var command *exec.Cmd
-	switch cand.Kind {
-	case media.KindVideo:
-		// H.264 (the default codec for .mp4/.mov/.m4v containers) requires even
-		// dimensions, so for those round the requested size up to the next even
-		// number; the extra row/column reads as a little more black pad. Other
-		// containers/codecs accept odd sizes, so leave their dimensions exact.
-		vW, vH := width, height
-		switch strings.ToLower(filepath.Ext(outFile)) {
-		case ".mp4", ".mov", ".m4v":
-			vW, vH = width+width%2, height+height%2
-		}
-		// Crop from the top-left to at most the source size, then pad out to the
-		// requested size so oversized crops are filled with black (video frames
-		// cannot be transparent). Commas inside min() are escaped so ffmpeg does
-		// not read them as filter separators.
-		filter := fmt.Sprintf(
-			"crop=min(iw\\,%d):min(ih\\,%d):0:0,pad=%d:%d:0:0:black",
-			vW, vH, vW, vH,
-		)
-		command = exec.Command(
-			"ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-			"-i", inFile,
-			"-vf", filter,
-			"-c:a", "copy",
-			outFile,
-		)
-	default:
-		// Images and gifs. -extent anchored at NorthWest crops from the top-left
-		// and pads with the background when the requested size is larger than the
-		// source. Formats with an alpha channel get transparent fill; the rest
-		// (jpeg, bmp) fall back to black.
+	return applyVisual(&cmd.Command, "crop", func(f *media.VideoFile) (*media.FrameData, error) {
 		bg := "none"
-		switch strings.ToLower(filepath.Ext(inFile)) {
+		switch strings.ToLower(filepath.Ext(f.Path)) {
 		case ".jpg", ".jpeg", ".bmp":
 			bg = "black"
 		}
-		magickArgs := []string{inFile}
-		if cand.Kind == media.KindGif {
-			magickArgs = append(magickArgs, "-coalesce")
+		if f.Kind == media.KindVideo {
+			bg = "black"
+			switch strings.ToLower(filepath.Ext(f.Path)) {
+			case ".mp4", ".mov", ".m4v":
+				width += width % 2
+				height += height % 2
+			}
 		}
-		magickArgs = append(magickArgs,
-			"-gravity", "NorthWest",
-			"-background", bg,
-			"-extent", fmt.Sprintf("%dx%d", width, height),
-			outFile,
-		)
-		command = exec.Command("magick", magickArgs...)
-	}
-
-	fmt.Println("Running command:", strings.Join(command.Args, " "))
-	if out, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to crop media: %w\nOutput: %s", err, string(out))
-	}
-
-	if err = helpers.UploadImage(cmd.Session, cmd.Message.ChannelID, outFile); err != nil {
-		return fmt.Errorf("error uploading result: %w", err)
-	}
-
-	return nil
+		return runMagick(f, nil, "-gravity", "NorthWest", "-background", bg, "-extent", fmt.Sprintf("%dx%d", width, height))
+	})
 }

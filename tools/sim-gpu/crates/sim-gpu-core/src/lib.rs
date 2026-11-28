@@ -25,6 +25,30 @@ impl InputImage {
 }
 
 pub fn load_input(path: &Path) -> Result<InputImage> {
+    if path.is_dir() {
+        let mut frames = Vec::new();
+        let mut dimensions = None;
+        for index in 0.. {
+            let frame = path.join(format!("frame-{index:08}.pam"));
+            if !frame.try_exists()? {
+                break;
+            }
+            let image = image::open(&frame)?.into_rgba8();
+            let size = image.dimensions();
+            anyhow::ensure!(
+                size == *dimensions.get_or_insert(size),
+                "frame dimensions changed"
+            );
+            frames.push(image.into_raw());
+        }
+        let (width, height) = dimensions.context("no input frames")?;
+        return Ok(InputImage {
+            frames,
+            width,
+            height,
+            delays_centi: None,
+        });
+    }
     let reader = ImageReader::open(path)
         .with_context(|| format!("opening {}", path.display()))?
         .with_guessed_format()
@@ -110,6 +134,21 @@ pub fn output_delays(input: &InputImage, n_frames: usize, default_centi: u16) ->
         Some(d) => d.clone(),
         None => vec![default_centi; n_frames],
     }
+}
+
+/// Write full-color frames for the bot's shared animation encoder.
+pub fn write_frame_directory(path: &Path, pixels: &[u8], width: u32, height: u32) -> Result<()> {
+    let size = width as usize * height as usize * 4;
+    for (index, frame) in pixels.chunks_exact(size).enumerate() {
+        image::save_buffer(
+            path.join(format!("frame-{index:08}.pam")),
+            frame,
+            width,
+            height,
+            image::ColorType::Rgba8,
+        )?;
+    }
+    Ok(())
 }
 
 pub fn write_rgba_gif(

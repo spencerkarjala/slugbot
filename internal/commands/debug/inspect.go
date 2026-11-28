@@ -32,11 +32,6 @@ func (cmd *InspectCommand) Apply() error {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	triggering := &discordgo.MessageReference{
-		MessageID: cmd.Message.ID,
-		ChannelID: cmd.Message.ChannelID,
-	}
-
 	ref, err := cmd.Session.ChannelMessage(cmd.Message.ChannelID, cmd.Message.MessageReference.MessageID)
 	if err != nil {
 		return fmt.Errorf("failed to fetch replied-to message: %w", err)
@@ -49,8 +44,7 @@ func (cmd *InspectCommand) Apply() error {
 		out = out[:maxLen-len("\n... (truncated)\n```")] + "\n... (truncated)\n```"
 	}
 
-	_, err = cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, out, triggering)
-	return err
+	return cmd.Reply(out)
 }
 
 func formatMessage(m *discordgo.Message) string {
@@ -114,7 +108,11 @@ func formatComponent(sb *strings.Builder, c discordgo.MessageComponent, depth, i
 	case *discordgo.MediaGallery:
 		fmt.Fprintf(sb, "%s[%d] MediaGallery (%d items)\n", indent, idx, len(v.Items))
 		for j, item := range v.Items {
-			fmt.Fprintf(sb, "%s  [%d] url=%s description=%q\n", indent, j, item.Media.URL, item.Description)
+			description := ""
+			if item.Description != nil {
+				description = *item.Description
+			}
+			fmt.Fprintf(sb, "%s  [%d] url=%s description=%q\n", indent, j, item.Media.URL, description)
 		}
 	default:
 		fmt.Fprintf(sb, "%s[%d] %T\n", indent, idx, v)

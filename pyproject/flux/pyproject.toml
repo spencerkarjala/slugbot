@@ -4,8 +4,8 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
     "torch>=2.0.0",
-    "diffusers>=0.30.0",
-    "transformers>=4.40.0",
+    "diffusers",
+    "transformers>=5.0.0,<6",
     "accelerate>=0.30.0",
     "sentencepiece>=0.2.0",
     "safetensors>=0.4.0",
@@ -17,4 +17,5 @@ dependencies = [
 ]
 
 [tool.uv.sources]
+diffusers = { git = "https://github.com/huggingface/diffusers.git", rev = "06e0f2a81caaa6eaf4381e25cef07b0819582160" }
 flux = { git = "https://github.com/black-forest-labs/flux.git" }

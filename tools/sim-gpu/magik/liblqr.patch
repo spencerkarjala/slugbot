@@ -1,0 +1,38 @@
+--- a/lqr/lqr_carver.c
++++ b/lqr/lqr_carver.c
+@@ -28,4 +28,6 @@
+ 
+ #include <lqr/lqr_all.h>
++
++extern int magik_cuda_levels(const double *, int, int, int, int, int *);
+ 
+ #ifdef __LQR_VERBOSE__
+@@ -551,4 +553,28 @@
+         /* set to minimum width reached so far */
+         lqr_carver_set_width(r, r->w_start - r->max_level + 1);
++
++        /* Only the fresh, unmasked, left-biased carvers used by .sim magik. */
++        if (r->max_level == 1 && r->w == r->w0 && r->h == r->h0 &&
++            r->w <= 800 && r->h <= 800 && depth < r->w &&
++            r->nrg == lqr_energy_builtin_grad_xabs && r->use_rcache &&
++            !r->rigidity && !r->bias && !r->rigidity_mask && !r->attached_list &&
++            !r->leftright && !r->lr_switch_frequency) {
++            if (!r->rcache) {
++                LQR_CATCH_MEM(r->rcache = lqr_carver_generate_rcache(r));
++            }
++            int *levels = g_try_new(int, r->w * r->h);
++            if (levels && magik_cuda_levels(r->rcache, r->w, r->h, depth - 1, r->delta_x, levels)) {
++                if (g_getenv("SLUGBOT_MAGIK_CUDA_TRACE"))
++                    g_printerr("sim-magik CUDA: %dx%d, %d seams\n", r->w, r->h, depth - 1);
++                g_free(r->vs);
++                r->vs = levels;
++                r->level = depth;
++                r->w -= depth - 1;
++                LQR_CATCH(lqr_carver_inflate(r, depth - 1));
++                lqr_carver_set_width(r, r->w_start);
++                return LQR_OK;
++            }
++            g_free(levels);
++        }
+ 
+         /* compute energy & minpath maps */

@@ -8,24 +8,34 @@ import (
 )
 
 func Download(c Candidate) (path string, cleanup func(), err error) {
-	hint := c.Filename
-	if hint == "" {
-		hint = c.URL
+	ext := extOf(c.URL, c.Filename)
+	if classifyByExt(ext) == KindUnknown {
+		kind := c.Kind
+		if c.videoBackedGIF {
+			kind = KindVideo
+		}
+		ext = kind.Extension("")
 	}
-	ext := c.Kind.Extension(hint)
+	return downloadFile(c.URL, ext)
+}
 
+func downloadFile(rawURL, ext string) (path string, cleanup func(), err error) {
 	tmp, err := os.CreateTemp("", "media-in-*"+ext)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create temp file: %w", err)
 	}
 	defer tmp.Close()
 
-	resp, err := http.Get(c.URL)
+	resp, err := http.Get(rawURL)
 	if err != nil {
 		os.Remove(tmp.Name())
-		return "", nil, fmt.Errorf("failed to download %s: %w", c.URL, err)
+		return "", nil, fmt.Errorf("failed to download media: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		os.Remove(tmp.Name())
+		return "", nil, fmt.Errorf("failed to download media: HTTP %d", resp.StatusCode)
+	}
 
 	if _, err := io.Copy(tmp, resp.Body); err != nil {
 		os.Remove(tmp.Name())

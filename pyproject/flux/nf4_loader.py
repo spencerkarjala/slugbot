@@ -14,7 +14,7 @@ import bitsandbytes as bnb
 from bitsandbytes.nn.modules import Params4bit
 
 from flux.model import Flux, FluxParams
-from flux.util import load_sft
+from checkpoint_loader import load_checkpoint
 
 
 class Linear4Bit(nn.Module):
@@ -118,7 +118,7 @@ def load_nf4_flux(checkpoint_path: str, params: FluxParams, device) -> Flux:
         if p.is_floating_point() and p.dtype != torch.bfloat16:
             p.data = p.data.to(torch.bfloat16)
 
-    state_dict = load_sft(checkpoint_path, device="cpu")
+    state_dict = load_checkpoint(checkpoint_path)
     missing, unexpected = model.load_state_dict(state_dict, strict=False, assign=True)
     if missing:
         print(f"NF4 load: {len(missing)} missing keys (sample: {missing[:3]})")

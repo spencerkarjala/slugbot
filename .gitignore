@@ -12,6 +12,7 @@
 
 /tools/sim-gpu/target/
 /pyproject/flux/flux-files/
+/pyproject/flux/klein-files/
 *.safetensors
 
 __pycache__/

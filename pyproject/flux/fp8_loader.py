@@ -8,9 +8,10 @@ T5-XXL instead of ~10 GB).
 """
 from __future__ import annotations
 
-import safetensors.torch as st
 import torch
 import torch.nn as nn
+
+from checkpoint_loader import iter_checkpoint
 
 
 class Fp8Linear(nn.Module):
@@ -90,7 +91,7 @@ def _patch_t5_dtype_coercion() -> None:
 def load_fp8_model(model_class, config, weights_path, device) -> nn.Module:
     """Build `model_class(config)` with fp8 Linear weights on `device`,
     everything else (embeddings, norms) cast to bf16. Reads the fp8
-    safetensors file directly to GPU — no CPU bulk cast."""
+    safetensors file with uncached reads and temporary per-tensor CPU buffers."""
     if model_class.__name__ == "T5EncoderModel":
         _patch_t5_dtype_coercion()
 
@@ -106,11 +107,16 @@ def load_fp8_model(model_class, config, weights_path, device) -> nn.Module:
 
     target = torch.device(device)
 
-    # Stream the file directly to GPU so we never do a CPU bulk cast on fp8.
-    state = st.load_file(str(weights_path), device=str(target))
-
     final_state: dict[str, torch.Tensor] = {}
-    for k, v in state.items():
+    for k, cpu_value in iter_checkpoint(weights_path):
+        v = cpu_value.to(target, non_blocking=False)
+        # A damaged FP8 checkpoint can contain NaNs that poison every prompt.
+        # Check once at load time, before the worker retains these weights.
+        if not torch.isfinite(v.float()).all().item():
+            raise ValueError(
+                f"Non-finite weights in {weights_path.name}: {k}. "
+                "The direct checkpoint read or transfer failed validation."
+            )
         if k in fp8_keys:
             final_state[k] = v  # leave fp8
         else:

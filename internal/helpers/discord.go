@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"slugbot/internal/commands"
+
 	"github.com/bwmarrin/discordgo"
 )
 
@@ -164,7 +166,7 @@ func GetGifFromReferencedMessage(session *discordgo.Session, message *discordgo.
 }
 
 func GetGifFromRecentChatHistory(session *discordgo.Session, message *discordgo.MessageCreate) (string, error) {
-	messages, err := session.ChannelMessages(message.ChannelID, 50, "", "", "")
+	messages, err := session.ChannelMessages(message.ChannelID, 50, message.ID, "", "")
 	if err != nil {
 		return "", fmt.Errorf("failed to search recent messages for gifs")
 	}
@@ -182,6 +184,9 @@ func GetGifReference(session *discordgo.Session, message *discordgo.MessageCreat
 	}
 	if message.MessageReference != nil {
 		return GetGifFromReferencedMessage(session, message)
+	}
+	if u := GetMessageGifURL(message.Message); u != "" {
+		return url.QueryUnescape(u)
 	}
 	if u, err := GetGifFromRecentChatHistory(session, message); err == nil {
 		return url.QueryUnescape(u)
@@ -232,7 +237,7 @@ func GetImageFromReferencedMessage(session *discordgo.Session, message *discordg
 }
 
 func GetImageFromRecentChatHistory(session *discordgo.Session, message *discordgo.MessageCreate) (string, error) {
-	messages, err := session.ChannelMessages(message.ChannelID, 50, "", "", "")
+	messages, err := session.ChannelMessages(message.ChannelID, 50, message.ID, "", "")
 	if err != nil {
 		return "", fmt.Errorf("failed to search recent messages for images")
 	}
@@ -255,7 +260,11 @@ func GetImageReference(session *discordgo.Session, message *discordgo.MessageCre
 		return GetImageFromReferencedMessage(session, message)
 	}
 
-	// Otherwise, get it from the recent chat history
+	if u := GetMessageImageURL(message.Message); u != "" {
+		return url.QueryUnescape(u)
+	}
+
+	// Otherwise, use media that preceded the command.
 	if imageURL, err := GetImageFromRecentChatHistory(session, message); err == nil {
 		return url.QueryUnescape(imageURL)
 	}
@@ -263,18 +272,6 @@ func GetImageReference(session *discordgo.Session, message *discordgo.MessageCre
 	return "", fmt.Errorf("couldn't any images in recent chat history")
 }
 
-func UploadImage(session *discordgo.Session, channelID, filename string) error {
-	file, err := os.Open(filename)
-	if err != nil {
-		return fmt.Errorf("failed to open file for uploading: %w", err)
-	}
-	defer file.Close()
-
-	uploadName := "processed" + filepath.Ext(filename)
-	_, err = session.ChannelFileSend(channelID, uploadName, file)
-	if err != nil {
-		return fmt.Errorf("failed to send file to discord: %w", err)
-	}
-
-	return nil
+func UploadImage(cmd *commands.Command, filename string) error {
+	return cmd.ReplyFile(filename, "processed"+filepath.Ext(filename))
 }

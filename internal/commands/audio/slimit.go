@@ -9,8 +9,6 @@ import (
 
 	"slugbot/internal/commands"
 	"slugbot/internal/io/slog"
-
-	"github.com/bwmarrin/discordgo"
 )
 
 // LimitCommand applies the Python limiter to a WAV and re-uploads it.
@@ -36,11 +34,6 @@ func (c *LimitCommand) Apply() error {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	triggering := &discordgo.MessageReference{
-		MessageID: c.Message.ID,
-		ChannelID: c.Message.ChannelID,
-	}
-
 	// 1) find source audio URL
 	var srcURL string
 	if urls := audioURLs(c.Message.Attachments); len(urls) > 0 {
@@ -58,7 +51,7 @@ func (c *LimitCommand) Apply() error {
 		}
 	}
 	if srcURL == "" && c.Message.MessageReference == nil {
-		msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, "", "", "")
+		msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, c.Message.ID, "", "")
 		if err == nil {
 			for _, m := range msgs {
 				if m.ID == c.Message.ID {
@@ -72,9 +65,7 @@ func (c *LimitCommand) Apply() error {
 		}
 	}
 	if srcURL == "" {
-		c.Session.ChannelMessageSendReply(c.Message.ChannelID,
-			"No .wav/.mp3/.flac found to limit", triggering)
-		return nil
+		return c.Reply("No .wav/.mp3/.flac found to limit")
 	}
 
 	// 2) download to temp file
@@ -100,22 +91,7 @@ func (c *LimitCommand) Apply() error {
 	defer os.Remove(outFile)
 
 	// 4) open & send
-	f, err := os.Open(outFile)
-	if err != nil {
-		return fmt.Errorf("open output: %w", err)
-	}
-	defer f.Close()
-
-	msg := &discordgo.MessageSend{
-		Files: []*discordgo.File{{
-			Name:   outFile,
-			Reader: f,
-		}},
-		Reference: triggering,
-	}
-	if _, err := c.Session.ChannelMessageSendComplex(
-		c.Message.ChannelID, msg,
-	); err != nil {
+	if err := c.ReplyFile(outFile, outFile); err != nil {
 		return fmt.Errorf("send failed: %w", err)
 	}
 

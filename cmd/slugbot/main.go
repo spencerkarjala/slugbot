@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/bwmarrin/discordgo"
@@ -29,6 +32,8 @@ var userStore *users.Store
 var commandHandlers = map[string]func() commands.CommandHandler{
 	"arc":          func() commands.CommandHandler { return &image.ArcDistortCommand{} },
 	"crop":         func() commands.CommandHandler { return &image.CropCommand{} },
+	"resize":       func() commands.CommandHandler { return &image.ResizeCommand{} },
+	"magik":        func() commands.CommandHandler { return &image.MagikCommand{} },
 	"barrel":       func() commands.CommandHandler { return &image.BarrelDistortCommand{} },
 	"ibarrel":      func() commands.CommandHandler { return &image.InverseBarrelDistortCommand{} },
 	"polar":        func() commands.CommandHandler { return &image.PolarDistortCommand{} },
@@ -43,9 +48,12 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	".slimit":      func() commands.CommandHandler { return &audio.LimitCommand{} },
 	".simagine":    func() commands.CommandHandler { return &image.FluxImagineCommand{} },
 	".sedit":       func() commands.CommandHandler { return &image.FluxEditCommand{} },
+	".simagine2":   func() commands.CommandHandler { return &image.FluxImagineCommand{Model: image.FluxKlein} },
+	".sedit2":      func() commands.CommandHandler { return &image.FluxEditCommand{Model: image.FluxKlein} },
 	".scodi":       func() commands.CommandHandler { return &audio.CodiCommand{} },
 	".scodi2":      func() commands.CommandHandler { return &audio.Codi2Command{} },
 	".saudio3test": func() commands.CommandHandler { return &audio.StableAudio3TestCommand{} },
+	".saudio3mod":  func() commands.CommandHandler { return &audio.StableAudio3ModCommand{} },
 	".sdebug":      func() commands.CommandHandler { return &debug.InspectCommand{} },
 	".smacro":      func() commands.CommandHandler { return &macro.Command{Store: userStore} },
 }
@@ -80,7 +88,7 @@ Flags:
 `
 
 var audioQueue = *exec.NewTaskQueue()
-var audioQueueView *exec.TaskQueueView
+var queueViewOnce sync.Once
 
 func UpdateQueueViewCallback(view *exec.TaskQueueView) {
 	if view == nil {
@@ -105,366 +113,208 @@ func getCommandList() string {
 	return strings.Join(keys, ", ")
 }
 
-func messageCreateHandler(session *discordgo.Session, message *discordgo.MessageCreate) {
-	if message == nil || message.Author == nil || message.Author.Bot {
+type commandEvents struct {
+	mu      sync.Mutex
+	pending map[string]func()
+}
+
+// Run one revision at a time per source message. While generation is in flight,
+// only the newest pending edit needs to run. Other messages proceed independently.
+func (e *commandEvents) submit(id string, run func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, running := e.pending[id]; running {
+		e.pending[id] = run
 		return
 	}
+	e.pending[id] = nil
+	go func() {
+		for {
+			run()
+			e.mu.Lock()
+			run = e.pending[id]
+			if run == nil {
+				delete(e.pending, id)
+				e.mu.Unlock()
+				return
+			}
+			e.pending[id] = nil
+			e.mu.Unlock()
+		}
+	}()
+}
 
-	content := strings.TrimSpace(message.Content)
-	if len(content) < 1 {
+func (e *commandEvents) created(s *discordgo.Session, event *discordgo.MessageCreate) {
+	if event == nil || event.Message == nil || event.Author == nil || event.Author.Bot || !isCommand(event.Content) {
 		return
 	}
+	// discordgo's state cache updates the original message in place.
+	msg := *event.Message
+	e.submit(msg.ID, func() { runCommand(s, &msg, false) })
+}
 
+func (e *commandEvents) updated(s *discordgo.Session, event *discordgo.MessageUpdate) {
+	if event == nil || event.Message == nil || (event.Author != nil && event.Author.Bot) {
+		return
+	}
+	before := event.BeforeUpdate
+	changedText := before != nil && event.Content != "" && event.Content != before.Content
+	if !changedText && event.EditedTimestamp == nil {
+		return
+	}
+	if !changedText && before != nil && before.EditedTimestamp != nil && !event.EditedTimestamp.After(*before.EditedTimestamp) {
+		return
+	}
+	if event.Content != "" && !isCommand(event.Content) {
+		return
+	}
+	update := *event.Message
+	// A complete gateway message already carries the edited command and its inputs.
+	// A partial reply can omit the reference even when the cached original has it.
+	full := update.Author != nil && !update.Timestamp.IsZero() && update.Attachments != nil &&
+		(update.MessageReference != nil || (update.Type != discordgo.MessageTypeReply && (before == nil || before.MessageReference == nil)))
+	e.submit(update.ID, func() {
+		if full && update.Content != "" {
+			runCommand(s, &update, true)
+			return
+		}
+		// Gateway updates can omit the author, input attachments and reply reference.
+		msg, err := s.ChannelMessage(update.ChannelID, update.ID)
+		if err != nil {
+			slog.Warn("could not read edited message ", update.ID, ": ", err)
+			return
+		}
+		if msg.Author == nil || msg.Author.Bot {
+			return
+		}
+		if update.Content != "" {
+			// Matching text identifies the revision even if REST and the gateway
+			// represent its timestamp at different precision.
+			if msg.Content != update.Content {
+				if update.EditedTimestamp != nil && msg.EditedTimestamp != nil &&
+					msg.EditedTimestamp.Truncate(time.Millisecond).After(update.EditedTimestamp.Truncate(time.Millisecond)) {
+					return // REST already has a newer edit.
+				}
+				msg.Content = update.Content
+			}
+		} else if msg.EditedTimestamp == nil || !msg.EditedTimestamp.Truncate(time.Millisecond).Equal(update.EditedTimestamp.Truncate(time.Millisecond)) {
+			return
+		}
+		if !isCommand(msg.Content) {
+			return
+		}
+		if msg.GuildID == "" {
+			msg.GuildID = update.GuildID
+		}
+		runCommand(s, msg, true)
+	})
+}
+
+func runCommand(s *discordgo.Session, msg *discordgo.Message, edited bool) {
+	ctx := commands.Command{Session: s, Message: &discordgo.MessageCreate{Message: msg}, Edited: edited}
+	if edited {
+		if err := ctx.PrepareEdit(); err != nil {
+			slog.Warn("could not look up replies to ", msg.ID, ": ", err)
+			return
+		}
+		slog.Info("processing edited command ", msg.ID)
+	}
+	if err := dispatchCommand(ctx); err != nil {
+		ctx.HandleError(err)
+	}
+}
+
+// .sim subcommands share the registry with standalone command prefixes.
+func isCommand(content string) bool {
+	parts := strings.Fields(content)
+	if len(parts) == 0 {
+		return false
+	}
+	prefix := parts[0]
+	_, audio3 := audio.StableAudio3Prefixes[prefix]
+	_, registered := commandHandlers[prefix]
+	return audio3 || prefix == ".sim" || prefix == ".saudiosm" ||
+		(registered && (strings.HasPrefix(prefix, ".") || strings.HasPrefix(prefix, "```")))
+}
+
+func dispatchCommand(ctx commands.Command) error {
+	message := ctx.Message
 	parts := strings.Fields(message.Content)
-
-	_, isStableAudio3 := audio.StableAudio3Prefixes[parts[0]]
-	if !isStableAudio3 &&
-		parts[0] != ".sim" && parts[0] != ".saudio" && parts[0] != ".saudiosm" && parts[0] != ".slimit" && parts[0] != "```saudio" && parts[0] != "```toml" && parts[0] != ".simagine" && parts[0] != ".sedit" && parts[0] != ".scodi" && parts[0] != ".scodi2" && parts[0] != ".saudio3test" && parts[0] != ".sdebug" && parts[0] != ".smacro" {
-		return
-	}
-
-	if parts[0] == ".imagine" {
-		return
-	}
-
-	// At this point we know the message is a recognized bot command. Record
-	// the interaction and expand any !macro tokens before downstream parsing.
+	prefix := parts[0]
 	if userStore != nil {
 		if err := userStore.Touch(message.Author.ID); err != nil {
 			slog.Warn("user store touch failed: ", err)
 		}
-		// .smacro itself shouldn't be macro-expanded — the user is defining
-		// or referencing tags by name and expansion would mangle that.
-		if parts[0] != ".smacro" {
-			if macros := userStore.Macros(message.Author.ID); len(macros) > 0 {
-				expanded := users.ExpandMacros(message.Content, macros)
-				if expanded != message.Content {
-					message.Content = expanded
-					parts = strings.Fields(expanded)
-				}
-			}
+		if prefix != ".smacro" {
+			message.Content = users.ExpandMacros(message.Content, userStore.Macros(message.Author.ID))
+			parts = strings.Fields(message.Content)
 		}
 	}
 
-	if parts[0] == ".saudio" || parts[0] == ".saudiosm" {
-		commandConstructor, ok := commandHandlers[".saudio"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occured while processing .saudio prompt")
-			return
+	name := prefix
+	audio3, isAudio3 := audio.StableAudio3Prefixes[prefix]
+	switch {
+	case prefix == ".sim":
+		if len(parts) < 2 {
+			return ctx.Reply("Usage: .sim <word>")
 		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		// need to validate input before we can save the prompt
-		if err := command.Validate(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, command.Usage())
-			slog.Error("couldn't validate Stable Audio command: %v", err)
-			return
-		}
-
-		// command should be an audio-generation command, so leave if it's not Promptable
-		stableAudioCommand, ok := command.(*audio.StableAudioCommand)
-		if !ok {
-			slog.Fatal("somehow created a non-Stable-Audio command from .saudio prompt")
-			return
-		}
-
-		// finally, set the prompt
-		parts = append(parts, "--small")
-		stableAudioCommand.SetPrompt(strings.Join(parts[1:], " "))
-
-		if slices.Contains(parts, "--help") || slices.Contains(parts, "-h") || slices.Contains(parts, "--usage") {
-			session.ChannelMessageSend(message.ChannelID, "```\n"+usage+"\n```")
-			return
-		}
-
-		if audioQueueView == nil {
-			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
-			go UpdateQueueViewCallback(&audioQueueView)
-		}
-
-		audioQueue.Enqueue(stableAudioCommand)
-		return
+		name = parts[1]
+	case prefix == ".saudiosm":
+		name = ".saudio"
+	case isAudio3:
+		name = ".saudio3"
 	}
-
-	if prefixInfo, ok := audio.StableAudio3Prefixes[parts[0]]; ok {
-		if slices.Contains(parts, "--help") || slices.Contains(parts, "-h") || slices.Contains(parts, "--usage") {
-			session.ChannelMessageSend(message.ChannelID, "```\n"+audio.StableAudio3Help+"\n```")
-			return
-		}
-
-		commandConstructor, ok := commandHandlers[".saudio3"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing "+parts[0]+" prompt")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		sa3Command, ok := command.(*audio.StableAudio3Command)
-		if !ok {
-			slog.Fatal("somehow created a non-Stable-Audio-3 command from Stable Audio 3 prompt")
-			return
-		}
-		sa3Command.Size = prefixInfo.Size
-		sa3Command.Domain = prefixInfo.Domain
-
-		if err := command.Validate(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, command.Usage())
-			slog.Error("couldn't validate Stable Audio 3 command: %v", err)
-			return
-		}
-
-		sa3Command.SetPrompt(strings.Join(parts[1:], " "))
-
-		if audioQueueView == nil {
-			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
-			go UpdateQueueViewCallback(&audioQueueView)
-		}
-
-		audioQueue.Enqueue(sa3Command)
-		return
-	}
-
-	if parts[0] == "```saudio" || parts[0] == "```toml" {
-		commandConstructor, ok := commandHandlers["```saudio"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occured while processing .saudio prompt")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		if audioQueueView == nil {
-			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
-			go UpdateQueueViewCallback(&audioQueueView)
-		}
-
-		stableAudioCommand, ok := command.(*audio.StableAudioWithConfigCommand)
-		if !ok {
-			slog.Fatal("somehow created a non-Stable-Audio command from ```saudio prompt")
-			return
-		}
-
-		audioQueue.Enqueue(stableAudioCommand)
-		return
-	}
-
-	if parts[0] == ".slimit" {
-		commandConstructor, ok := commandHandlers[".slimit"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .slimit prompt")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		slimitCommand, ok := command.(*audio.LimitCommand)
-		if !ok || slimitCommand == nil {
-			slog.Fatal("somehow created a non-limit command from .slimit prompt")
-			return
-		}
-
-		slog.Info("applying .slimit command...")
-		slimitCommand.Apply()
-		return
-	}
-
-	if parts[0] == ".simagine" {
-		commandConstructor, ok := commandHandlers[".simagine"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .simagine prompt")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		if err := command.Validate(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, command.Usage())
-			slog.Error("couldn't validate Flux imagine command: %v", err)
-			return
-		}
-
-		fluxCommand, ok := command.(*image.FluxImagineCommand)
-		if !ok {
-			slog.Fatal("somehow created a non-Flux command from .simagine prompt")
-			return
-		}
-
-		if audioQueueView == nil {
-			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
-			go UpdateQueueViewCallback(&audioQueueView)
-		}
-
-		audioQueue.Enqueue(fluxCommand)
-		return
-	}
-
-	if parts[0] == ".sdebug" {
-		commandConstructor, ok := commandHandlers[".sdebug"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .sdebug")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-		if err := command.Apply(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, "Error: "+err.Error())
-		}
-		return
-	}
-
-	if parts[0] == ".smacro" {
-		commandConstructor, ok := commandHandlers[".smacro"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .smacro")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-		if err := command.Apply(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, "Error: "+err.Error())
-		}
-		return
-	}
-
-	if parts[0] == ".scodi" {
-		commandConstructor, ok := commandHandlers[".scodi"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .scodi prompt")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		if err := command.Validate(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, command.Usage())
-			slog.Error("couldn't validate Codi command: %v", err)
-			return
-		}
-
-		codiCommand, ok := command.(*audio.CodiCommand)
-		if !ok {
-			slog.Fatal("somehow created a non-Codi command from .scodi prompt")
-			return
-		}
-
-		if audioQueueView == nil {
-			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
-			go UpdateQueueViewCallback(&audioQueueView)
-		}
-
-		audioQueue.Enqueue(codiCommand)
-		return
-	}
-
-	if parts[0] == ".scodi2" {
-		commandConstructor, ok := commandHandlers[".scodi2"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .scodi2 prompt")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		if err := command.Validate(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, command.Usage())
-			slog.Error("couldn't validate Codi2 command: %v", err)
-			return
-		}
-
-		codi2Command, ok := command.(*audio.Codi2Command)
-		if !ok {
-			slog.Fatal("somehow created a non-Codi2 command from .scodi2 prompt")
-			return
-		}
-
-		if audioQueueView == nil {
-			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
-			go UpdateQueueViewCallback(&audioQueueView)
-		}
-
-		audioQueue.Enqueue(codi2Command)
-		return
-	}
-
-	if parts[0] == ".saudio3test" {
-		commandConstructor, ok := commandHandlers[".saudio3test"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .saudio3test prompt")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		if err := command.Validate(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, command.Usage())
-			slog.Error("couldn't validate saudio3test command: %v", err)
-			return
-		}
-
-		saudio3testCommand, ok := command.(*audio.StableAudio3TestCommand)
-		if !ok {
-			slog.Fatal("somehow created a non-saudio3test command from .saudio3test prompt")
-			return
-		}
-
-		if audioQueueView == nil {
-			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
-			go UpdateQueueViewCallback(&audioQueueView)
-		}
-
-		audioQueue.Enqueue(saudio3testCommand)
-		return
-	}
-
-	if parts[0] == ".sedit" {
-		commandConstructor, ok := commandHandlers[".sedit"]
-		if !ok {
-			session.ChannelMessageSend(message.ChannelID, "Error occurred while processing .sedit prompt")
-			return
-		}
-		command := commandConstructor()
-		command.SetContext(session, message)
-
-		if err := command.Validate(); err != nil {
-			session.ChannelMessageSend(message.ChannelID, command.Usage())
-			slog.Error("couldn't validate Flux edit command: %v", err)
-			return
-		}
-
-		fluxCommand, ok := command.(*image.FluxEditCommand)
-		if !ok {
-			slog.Fatal("somehow created a non-Flux command from .sedit prompt")
-			return
-		}
-
-		if audioQueueView == nil {
-			audioQueueView := *exec.NewTaskQueueView(&audioQueue, session, message.ChannelID)
-			go UpdateQueueViewCallback(&audioQueueView)
-		}
-
-		audioQueue.Enqueue(fluxCommand)
-		return
-	}
-
-	if len(parts) < 2 {
-		session.ChannelMessageSend(message.ChannelID, "Usage: .sim <word>")
-		return
-	}
-
-	commandString := parts[1]
-	commandConstructor, ok := commandHandlers[commandString]
+	newCommand, ok := commandHandlers[name]
 	if !ok {
-		session.ChannelMessageSend(message.ChannelID, "Received unknown command '`"+commandString+"`'; must be one of '"+getCommandList()+"'")
-		return
+		return ctx.Reply("Received unknown command '`" + name + "`'; must be one of '" + getCommandList() + "'")
+	}
+	command := newCommand()
+	command.SetContext(ctx)
+
+	if prefix == ".sim" || prefix == ".sdebug" || prefix == ".smacro" || prefix == ".slimit" {
+		if err := command.Apply(); err != nil {
+			command.HandleError(err)
+		}
+		return nil
+	}
+	help := slices.Contains(parts, "--help") || slices.Contains(parts, "-h") || slices.Contains(parts, "--usage")
+	if isAudio3 && help {
+		return ctx.Reply("```\n" + audio.StableAudio3Help + "\n```")
+	}
+	if sa3, ok := command.(*audio.StableAudio3Command); ok {
+		sa3.Size, sa3.Domain = audio3.Size, audio3.Domain
+		sa3.SetPrompt(strings.Join(parts[1:], " "))
+	}
+	// TOML commands validate and normalize their input in Apply.
+	if _, config := command.(*audio.StableAudioWithConfigCommand); !config {
+		if err := command.Validate(); err != nil {
+			if prefix == ".saudio3mod" {
+				return err
+			}
+			return errors.New(command.Usage())
+		}
+	}
+	switch c := command.(type) {
+	case *audio.StableAudioCommand:
+		c.SetPrompt(strings.Join(append(parts[1:], "--small"), " "))
+		if help {
+			return ctx.Reply("```\n" + usage + "\n```")
+		}
+	case *audio.StableAudio3ModCommand:
+		if len(parts) < 2 || !slices.Contains([]string{"r", "rand", "random"}, parts[1]) || c.RandomHelpRequested() {
+			return c.Apply()
+		}
 	}
 
-	command := commandConstructor()
-	command.SetContext(session, message)
-	if err := command.Apply(); err != nil {
-		session.ChannelMessageSend(message.ChannelID, "Error occurred while processing: "+err.Error())
+	task, ok := command.(exec.Task)
+	if !ok {
+		return fmt.Errorf("command %s cannot be queued", name)
 	}
+	queueViewOnce.Do(func() {
+		go UpdateQueueViewCallback(exec.NewTaskQueueView(&audioQueue, ctx.Session, message.ChannelID))
+	})
+	<-audioQueue.Enqueue(task)
+	return nil
 }
 
 // func loadDiscordToken() (string, error) {
@@ -517,7 +367,14 @@ func main() {
 	}
 	dg.Client.Timeout = 5 * time.Minute
 
-	dg.AddHandler(messageCreateHandler)
+	dg.Identify.Intents |= discordgo.IntentsMessageContent
+	// Keep recent edit timestamps for filtering repeated and embed-only updates.
+	dg.State.MaxMessageCount = 32
+	// Register work in gateway order. Each handler returns before doing I/O.
+	dg.SyncEvents = true
+	events := &commandEvents{pending: make(map[string]func())}
+	dg.AddHandler(events.created)
+	dg.AddHandler(events.updated)
 
 	err = dg.Open()
 	if err != nil {
@@ -527,8 +384,11 @@ func main() {
 
 	fmt.Println("Bot is now running. Press CTRL-C to exit.")
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	<-stop
 
+	if err := exec.Models.Shutdown(); err != nil {
+		slog.Warn("error stopping model worker: ", err)
+	}
 	dg.Close()
 }

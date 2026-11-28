@@ -3,12 +3,11 @@ package image
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 
 	"slugbot/internal/commands"
-	"slugbot/internal/helpers"
+	"slugbot/internal/media"
 )
 
 type PolarDistortCommand struct {
@@ -52,28 +51,7 @@ func (cmd *PolarDistortCommand) Apply() error {
 	args := strings.Fields(cmd.Message.Content)
 	theta, _ := strconv.ParseFloat(args[2], 64)
 
-	inFile, outFile, cleanup, err := helpers.PrepareImageFiles(cmd.Session, cmd.Message)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	command := exec.Command(
-		"magick",
-		inFile,
-		"-distort",
-		"Polar",
-		fmt.Sprintf("%f", theta),
-		outFile,
-	)
-	fmt.Println("Running command:", strings.Join(command.Args, " "))
-	if out, err := command.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to run command on image: %w\nOutput: %s", err, string(out))
-	}
-
-	if err = helpers.UploadImage(cmd.Session, cmd.Message.ChannelID, outFile); err != nil {
-		return fmt.Errorf("error uploading image: %w", err)
-	}
-
-	return nil
+	return applyVisual(&cmd.Command, "polar", func(f *media.VideoFile) (*media.FrameData, error) {
+		return runMagick(f, nil, "-distort", "Polar", fmt.Sprintf("%f", theta))
+	})
 }

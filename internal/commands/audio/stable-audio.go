@@ -14,10 +14,8 @@ import (
 
 	"slugbot/internal/commands"
 	"slugbot/internal/commands/traits"
-	"slugbot/internal/discord"
+	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
-
-	"github.com/bwmarrin/discordgo"
 )
 
 type StableAudioCommand struct {
@@ -42,10 +40,16 @@ var forwardSlashRegex = regexp.MustCompile(`/`)
 // protocol prefix — e.g. the colon in "3:28" errors with "Protocol not found".
 var filenameUnsafeRegex = regexp.MustCompile(`[:?]`)
 
+const stableAudioOpenProjectDir = "./pyproject/stable-audio"
+
+var persistentStableAudioOpenWorker = newAudioWorker[string](
+	"Stable Audio Open 1.0", "__SLUGBOT_SAO_RESPONSE__", audioWorkerCommand,
+)
+
 // SetContext captures Discord context and extracts the prompt text.
-func (c *StableAudioCommand) SetContext(s *discordgo.Session, m *discordgo.MessageCreate) {
-	c.Command.SetContext(s, m)
-	content := strings.TrimSpace(m.Content)
+func (c *StableAudioCommand) SetContext(ctx commands.Command) {
+	c.Command.SetContext(ctx)
+	content := strings.TrimSpace(ctx.Message.Content)
 	parts := strings.Split(content, " ")
 	if len(parts) > 1 {
 		c.Promptable.SetPrompt(strings.Join(parts[1:], " "))
@@ -236,19 +240,13 @@ func (cmd *StableAudioCommand) Apply() error {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	triggeringMessage := &discordgo.MessageReference{
-		MessageID: cmd.Message.ID,
-		ChannelID: cmd.Message.ChannelID,
-	}
-
 	content := strings.TrimSpace(cmd.Message.Content)
 	parts := strings.Split(content, " ")
 	if string(parts[0]) == ".saudiosm" {
 		parts = append(parts, "--small")
 	}
 	if len(parts) < 2 {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, "Usage: .saudio <prompt>", triggeringMessage)
-		return nil
+		return cmd.Reply("Usage: .saudio <prompt>")
 	}
 	params, err := ParseArgs(parts[1:])
 	if err != nil {
@@ -259,18 +257,9 @@ func (cmd *StableAudioCommand) Apply() error {
 	timestamp := time.Now().Unix()
 	outFile := makeFilename(params, timestamp)
 
-	fp, err := discord.NewFilePollMessage(
-		discord.ConcreteSession{Session: cmd.Session},
-		cmd.Message.ChannelID,
-		triggeringMessage.MessageID,
-		1*time.Second,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to init progress poller: %w", err)
-	}
-
 	initMsgString := fmt.Sprintf("Generating audio for prompt: `%s`...\r\nnegative prompt: `%s`", params.Prompt, params.NegativePrompt)
-	if err := fp.Start(initMsgString); err != nil {
+	fp, err := cmd.StartProgress(initMsgString)
+	if err != nil {
 		return fmt.Errorf("failed to start progress poller: %w", err)
 	}
 	defer fp.Stop()
@@ -315,9 +304,7 @@ func (cmd *StableAudioCommand) Apply() error {
 		}
 	}
 
-	cmdArgs := []string{
-		"run",
-		"generate.py",
+	args := []string{
 		"--prompt", params.Prompt,
 		"--negative_prompt", params.NegativePrompt,
 		"--output", outFile,
@@ -329,62 +316,34 @@ func (cmd *StableAudioCommand) Apply() error {
 	}
 	if initAudioPath != "" {
 		slog.Info("Using input audio file: ", initAudioPath)
-		cmdArgs = append(cmdArgs, "--init_audio", initAudioPath)
+		args = append(args, "--init_audio", initAudioPath)
 	} else {
 		slog.Info("No input audio detected; proceeding with text only")
 	}
-	if params.IsSmall {
-		slog.Info("Using small model")
-		cmdArgs = append(cmdArgs, "--small")
-	}
-	command := exec.Command("uv", cmdArgs...)
-
-	command.Stdout = os.Stdout
-	command.Stderr = os.Stderr
-
-	command.Dir = "./pyproject/stable-audio"
-
-	// Run the command
-	if err := command.Run(); err != nil {
+	if err := runStableAudioOpen(args, params.IsSmall); err != nil {
 		err = fmt.Errorf("error during audio generation: %w", err)
 		if stopErr := fp.Stop(); stopErr != nil {
 			err = fmt.Errorf("%w; during handling, another error occurred: %w", err, stopErr)
 		}
 		slog.Error(err.Error())
 
-		errorMessage, createMessageErr := discord.NewMessage(discord.ConcreteSession{Session: cmd.Session}, cmd.Message.ChannelID)
-		if createMessageErr != nil {
-			err = fmt.Errorf("%w; when creating a new discord message, another error occurred: %w", err, createMessageErr)
-			return err
-		}
-
-		if sendMessageErr := errorMessage.Create(err.Error()); sendMessageErr != nil {
-			err = fmt.Errorf("%w; when sending the error message to discord, another error occurred: %w", err, sendMessageErr)
-		}
-
 		return err
 	}
 
 	// Send the resulting audio file back to the Discord channel
-	file, err := os.Open("./pyproject/stable-audio/" + outFile)
-	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, "Failed to open output file: "+err.Error(), triggeringMessage)
-		return err
-	}
-	defer file.Close()
+	return cmd.ReplyFile(stableAudioOpenProjectDir+"/"+outFile, outFile)
+}
 
-	finalMessage := &discordgo.MessageSend{
-		Files: []*discordgo.File{{
-			Name:   outFile,
-			Reader: file,
-		}},
-		Reference: triggeringMessage,
+func runStableAudioOpen(args []string, small bool) error {
+	if !small {
+		return persistentStableAudioOpenWorker.runModel(stableAudioOpenProjectDir, "1.0", args)
 	}
 
-	if _, err := cmd.Session.ChannelMessageSendComplex(cmd.Message.ChannelID, finalMessage); err != nil {
-		cmd.Session.ChannelMessageSend(cmd.Message.ChannelID, "Failed to send file: "+err.Error())
-		return err
-	}
-
-	return nil
+	slog.Info("Using small model")
+	cmdArgs := append([]string{"run", "generate.py", "--small"}, args...)
+	command := exec.Command("uv", cmdArgs...)
+	command.Dir = stableAudioOpenProjectDir
+	command.Stdout = os.Stdout
+	command.Stderr = os.Stderr
+	return modelexec.Models.RunTransient(command.Run)
 }

@@ -88,7 +88,7 @@ func collectTwoAudioURLs(session *discordgo.Session, message *discordgo.MessageC
 		}
 	}
 
-	msgs, err := session.ChannelMessages(message.ChannelID, 50, "", "", "")
+	msgs, err := session.ChannelMessages(message.ChannelID, 50, message.ID, "", "")
 	if err != nil {
 		return "", "", fmt.Errorf("could not fetch chat history: %w", err)
 	}

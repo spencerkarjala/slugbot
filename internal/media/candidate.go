@@ -14,9 +14,12 @@ type Candidate struct {
 	MIME     string
 	Filename string
 	Source   Source
+	// A Discord GIFV animation whose source is a video but whose reply is an animated image.
+	videoBackedGIF bool
 }
 
 type Request struct {
-	Kinds []Kind
-	Count int
+	Kinds  []Kind
+	Count  int
+	accept func(Candidate) bool
 }

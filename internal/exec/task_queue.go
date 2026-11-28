@@ -10,28 +10,35 @@ type Task interface {
 	Prompt() string
 }
 
+type queuedTask struct {
+	Task
+	done chan struct{}
+}
+
 type TaskQueue struct {
-	queue   []Task
+	queue   []queuedTask
 	mutex   sync.Mutex
 	running bool
 }
 
 func NewTaskQueue() *TaskQueue {
 	return &TaskQueue{
-		queue:   make([]Task, 0),
+		queue:   make([]queuedTask, 0),
 		running: false,
 	}
 }
 
-func (q *TaskQueue) Enqueue(task Task) {
+func (q *TaskQueue) Enqueue(task Task) <-chan struct{} {
 	q.mutex.Lock()
 	defer q.mutex.Unlock()
 
-	q.queue = append(q.queue, task)
+	done := make(chan struct{})
+	q.queue = append(q.queue, queuedTask{Task: task, done: done})
 	if !q.running {
 		q.running = true
 		go q.runLoop()
 	}
+	return done
 }
 
 func (q *TaskQueue) runLoop() {
@@ -49,5 +56,6 @@ func (q *TaskQueue) runLoop() {
 		if err := task.Apply(); err != nil {
 			task.HandleError(err)
 		}
+		close(task.done)
 	}
 }

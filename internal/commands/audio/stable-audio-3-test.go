@@ -12,9 +12,8 @@ import (
 	"slugbot/internal/commands"
 	"slugbot/internal/commands/traits"
 	"slugbot/internal/discord"
+	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
-
-	"github.com/bwmarrin/discordgo"
 )
 
 // StableAudio3TestCommand is the dispatcher for .saudio3test subcommands. Each
@@ -239,7 +238,7 @@ func (c *StableAudio3TestCommand) collectAudioURL() (string, error) {
 	if urls := audioURLs(c.Message.Attachments); len(urls) > 0 {
 		return urls[0], nil
 	}
-	msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, "", "", "")
+	msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, c.Message.ID, "", "")
 	if err != nil {
 		return "", fmt.Errorf("could not fetch chat history: %w", err)
 	}
@@ -287,7 +286,7 @@ func runShuffleRoundtrip(projectDir, inputPath, outFile, progressFile string, p 
 	cmd.Stdout = sink
 	cmd.Stderr = sink
 	cmd.Dir = projectDir
-	if err := cmd.Run(); err != nil {
+	if err := modelexec.Models.RunTransient(cmd.Run); err != nil {
 		if captured := strings.TrimSpace(tail.String()); captured != "" {
 			slog.Error(fmt.Sprintf("saudio3test subprocess output (tail):\n%s", captured))
 		} else {
@@ -303,29 +302,21 @@ func (cmd *StableAudio3TestCommand) Apply() error {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	triggeringMessage := &discordgo.MessageReference{
-		MessageID: cmd.Message.ID,
-		ChannelID: cmd.Message.ChannelID,
-	}
-
 	parts := strings.Fields(strings.TrimSpace(cmd.Message.Content))
 	if len(parts) < 2 {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, cmd.Usage(), triggeringMessage)
-		return nil
+		return cmd.Reply(cmd.Usage())
 	}
 	sub := parts[1]
 	rest := parts[2:]
 	switch sub {
 	case "shuffle":
-		return cmd.applyShuffle(rest, triggeringMessage)
+		return cmd.applyShuffle(rest)
 	case "mix":
-		return cmd.applyMix(rest, triggeringMessage)
+		return cmd.applyMix(rest)
 	case "transform":
-		return cmd.applyTransform(rest, triggeringMessage)
+		return cmd.applyTransform(rest)
 	default:
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-			fmt.Sprintf("unknown subcommand `%s`.\n%s", sub, cmd.Usage()), triggeringMessage)
-		return fmt.Errorf("unknown saudio3test subcommand: %s", sub)
+		return fmt.Errorf("unknown subcommand `%s`.\n%s", sub, cmd.Usage())
 	}
 }
 
@@ -357,7 +348,7 @@ func runMixRoundtrip(projectDir, inputA, inputB, outFile, progressFile string, p
 	cmd.Stdout = sink
 	cmd.Stderr = sink
 	cmd.Dir = projectDir
-	if err := cmd.Run(); err != nil {
+	if err := modelexec.Models.RunTransient(cmd.Run); err != nil {
 		if captured := strings.TrimSpace(tail.String()); captured != "" {
 			slog.Error(fmt.Sprintf("saudio3test mix subprocess output (tail):\n%s", captured))
 		} else {
@@ -368,36 +359,26 @@ func runMixRoundtrip(projectDir, inputA, inputB, outFile, progressFile string, p
 	return nil
 }
 
-func (cmd *StableAudio3TestCommand) applyMix(rest []string, triggeringMessage *discordgo.MessageReference) error {
+func (cmd *StableAudio3TestCommand) applyMix(rest []string) error {
 	params, err := parseMixArgs(rest)
 	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error()+"\n"+cmd.Usage(), triggeringMessage)
-		return err
+		return fmt.Errorf("%w\n%s", err, cmd.Usage())
 	}
 
-	fp, err := discord.NewFilePollMessage(
-		discord.ConcreteSession{Session: cmd.Session},
-		cmd.Message.ChannelID,
-		triggeringMessage.MessageID,
-		1*time.Second,
-	)
+	fp, err := cmd.StartProgress("Looking up two audio files…")
 	if err != nil {
-		return fmt.Errorf("failed to init progress poller: %w", err)
-	}
-	if err := fp.Start("Looking up two audio files…"); err != nil {
 		return fmt.Errorf("failed to start progress poller: %w", err)
 	}
 	defer fp.Stop()
 
 	urlA, urlB, err := collectTwoAudioURLs(cmd.Session, cmd.Message)
 	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error(), triggeringMessage)
 		return err
 	}
 
 	srcAName := filenameFromURL(urlA)
 	srcBName := filenameFromURL(urlB)
-	if updateErr := fp.Message.Update(fmt.Sprintf("Mixing `%s` × `%s` (gainA=%g gainB=%g)…",
+	if updateErr := fp.Update(fmt.Sprintf("Mixing `%s` × `%s` (gainA=%g gainB=%g)…",
 		srcAName, srcBName, params.GainA, params.GainB)); updateErr != nil {
 		slog.Warn("failed to update poll message: ", updateErr)
 	}
@@ -419,7 +400,6 @@ func (cmd *StableAudio3TestCommand) applyMix(rest []string, triggeringMessage *d
 	if err := runMixRoundtrip(stableAudio3TestProjectDir, pathA, pathB, outFile, fp.FilePath, params); err != nil {
 		err = fmt.Errorf("error during saudio3test mix: %w", err)
 		slog.Error(err.Error())
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error(), triggeringMessage)
 		return err
 	}
 
@@ -432,30 +412,22 @@ func (cmd *StableAudio3TestCommand) applyMix(rest []string, triggeringMessage *d
 	if stat, statErr := os.Stat(uploadPath); statErr == nil && stat.Size() > limit {
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
 		defer os.Remove(opusPath)
 		uploadPath, uploadName = opusPath, opusName
 	}
 
-	sendErr := sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, uploadPath, uploadName)
+	sendErr := cmd.ReplyFile(uploadPath, uploadName)
 	if sendErr != nil && isPayloadTooLarge(sendErr) && strings.HasSuffix(uploadPath, ".flac") {
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
 		defer os.Remove(opusPath)
-		sendErr = sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, opusPath, opusName)
+		sendErr = cmd.ReplyFile(opusPath, opusName)
 	}
-	if sendErr != nil {
-		cmd.Session.ChannelMessageSend(cmd.Message.ChannelID, "Failed to send file: "+sendErr.Error())
-		return sendErr
-	}
-	return nil
+	return sendErr
 }
 
 func makeTransformFilename(srcName string, p *transformParams, ts int64) string {
@@ -502,7 +474,7 @@ func runTransform(projectDir, inputPath, outFile, progressFile string, p *transf
 	cmd.Stdout = sink
 	cmd.Stderr = sink
 	cmd.Dir = projectDir
-	if err := cmd.Run(); err != nil {
+	if err := modelexec.Models.RunTransient(cmd.Run); err != nil {
 		if captured := strings.TrimSpace(tail.String()); captured != "" {
 			slog.Error(fmt.Sprintf("saudio3test transform subprocess output (tail):\n%s", captured))
 		} else {
@@ -513,30 +485,20 @@ func runTransform(projectDir, inputPath, outFile, progressFile string, p *transf
 	return nil
 }
 
-func (cmd *StableAudio3TestCommand) applyTransform(rest []string, triggeringMessage *discordgo.MessageReference) error {
+func (cmd *StableAudio3TestCommand) applyTransform(rest []string) error {
 	params, err := parseTransformArgs(rest)
 	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error()+"\n"+cmd.Usage(), triggeringMessage)
-		return err
+		return fmt.Errorf("%w\n%s", err, cmd.Usage())
 	}
 
-	fp, err := discord.NewFilePollMessage(
-		discord.ConcreteSession{Session: cmd.Session},
-		cmd.Message.ChannelID,
-		triggeringMessage.MessageID,
-		1*time.Second,
-	)
+	fp, err := cmd.StartProgress("Looking up an audio file…")
 	if err != nil {
-		return fmt.Errorf("failed to init progress poller: %w", err)
-	}
-	if err := fp.Start("Looking up an audio file…"); err != nil {
 		return fmt.Errorf("failed to start progress poller: %w", err)
 	}
 	defer fp.Stop()
 
 	url, err := cmd.collectAudioURL()
 	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error(), triggeringMessage)
 		return err
 	}
 
@@ -545,7 +507,7 @@ func (cmd *StableAudio3TestCommand) applyTransform(rest []string, triggeringMess
 	if params.Renormalize {
 		renormTag = " renorm"
 	}
-	if updateErr := fp.Message.Update(fmt.Sprintf("Transforming `%s` (env=%g a=%g s=%g%s)…",
+	if updateErr := fp.Update(fmt.Sprintf("Transforming `%s` (env=%g a=%g s=%g%s)…",
 		srcName, params.Envelope, params.Amount, params.Strength, renormTag)); updateErr != nil {
 		slog.Warn("failed to update poll message: ", updateErr)
 	}
@@ -562,7 +524,6 @@ func (cmd *StableAudio3TestCommand) applyTransform(rest []string, triggeringMess
 	if err := runTransform(stableAudio3TestProjectDir, inputPath, outFile, fp.FilePath, params); err != nil {
 		err = fmt.Errorf("error during saudio3test transform: %w", err)
 		slog.Error(err.Error())
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error(), triggeringMessage)
 		return err
 	}
 
@@ -575,56 +536,38 @@ func (cmd *StableAudio3TestCommand) applyTransform(rest []string, triggeringMess
 	if stat, statErr := os.Stat(uploadPath); statErr == nil && stat.Size() > limit {
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
 		defer os.Remove(opusPath)
 		uploadPath, uploadName = opusPath, opusName
 	}
 
-	sendErr := sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, uploadPath, uploadName)
+	sendErr := cmd.ReplyFile(uploadPath, uploadName)
 	if sendErr != nil && isPayloadTooLarge(sendErr) && strings.HasSuffix(uploadPath, ".flac") {
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
 		defer os.Remove(opusPath)
-		sendErr = sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, opusPath, opusName)
+		sendErr = cmd.ReplyFile(opusPath, opusName)
 	}
-	if sendErr != nil {
-		cmd.Session.ChannelMessageSend(cmd.Message.ChannelID, "Failed to send file: "+sendErr.Error())
-		return sendErr
-	}
-	return nil
+	return sendErr
 }
 
-func (cmd *StableAudio3TestCommand) applyShuffle(rest []string, triggeringMessage *discordgo.MessageReference) error {
+func (cmd *StableAudio3TestCommand) applyShuffle(rest []string) error {
 	params, err := parseShuffleArgs(rest)
 	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error()+"\n"+cmd.Usage(), triggeringMessage)
-		return err
+		return fmt.Errorf("%w\n%s", err, cmd.Usage())
 	}
 
-	fp, err := discord.NewFilePollMessage(
-		discord.ConcreteSession{Session: cmd.Session},
-		cmd.Message.ChannelID,
-		triggeringMessage.MessageID,
-		1*time.Second,
-	)
+	fp, err := cmd.StartProgress("Looking up an audio file…")
 	if err != nil {
-		return fmt.Errorf("failed to init progress poller: %w", err)
-	}
-	if err := fp.Start("Looking up an audio file…"); err != nil {
 		return fmt.Errorf("failed to start progress poller: %w", err)
 	}
 	defer fp.Stop()
 
 	url, err := cmd.collectAudioURL()
 	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error(), triggeringMessage)
 		return err
 	}
 
@@ -633,7 +576,7 @@ func (cmd *StableAudio3TestCommand) applyShuffle(rest []string, triggeringMessag
 	if params.LayerSet {
 		site = fmt.Sprintf("layer %d", params.Layer)
 	}
-	if updateErr := fp.Message.Update(fmt.Sprintf("Shuffling `%s` (clusters=%d @ %s)…", srcName, params.Clusters, site)); updateErr != nil {
+	if updateErr := fp.Update(fmt.Sprintf("Shuffling `%s` (clusters=%d @ %s)…", srcName, params.Clusters, site)); updateErr != nil {
 		slog.Warn("failed to update poll message: ", updateErr)
 	}
 
@@ -649,7 +592,6 @@ func (cmd *StableAudio3TestCommand) applyShuffle(rest []string, triggeringMessag
 	if err := runShuffleRoundtrip(stableAudio3TestProjectDir, inputPath, outFile, fp.FilePath, params); err != nil {
 		err = fmt.Errorf("error during saudio3test shuffle: %w", err)
 		slog.Error(err.Error())
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error(), triggeringMessage)
 		return err
 	}
 
@@ -663,28 +605,20 @@ func (cmd *StableAudio3TestCommand) applyShuffle(rest []string, triggeringMessag
 	if stat, statErr := os.Stat(uploadPath); statErr == nil && stat.Size() > limit {
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
 		defer os.Remove(opusPath)
 		uploadPath, uploadName = opusPath, opusName
 	}
 
-	sendErr := sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, uploadPath, uploadName)
+	sendErr := cmd.ReplyFile(uploadPath, uploadName)
 	if sendErr != nil && isPayloadTooLarge(sendErr) && strings.HasSuffix(uploadPath, ".flac") {
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
 		defer os.Remove(opusPath)
-		sendErr = sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, opusPath, opusName)
+		sendErr = cmd.ReplyFile(opusPath, opusName)
 	}
-	if sendErr != nil {
-		cmd.Session.ChannelMessageSend(cmd.Message.ChannelID, "Failed to send file: "+sendErr.Error())
-		return sendErr
-	}
-	return nil
+	return sendErr
 }

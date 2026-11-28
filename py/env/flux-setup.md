@@ -1,101 +1,88 @@
-# Flux Image Generation Setup
+# Slugbot Schnell and Klein setup
 
-## Overview
+| Commands | Model | Editing mode |
+| --- | --- | --- |
+| `.simagine`, `.sedit` | FLUX.1 Schnell NF4 | Image-to-image with `--strength` |
+| `.simagine2`, `.sedit2` | FLUX.2 Klein 4B distilled | Reference-image editing |
 
-This project uses Black Forest Labs' Flux.1-schnell model for text-to-image and image-to-image generation.
+Slugbot keeps one generation model resident across FLUX, Stable Audio 3 Medium
+and Medium Base (`.saudio3`), and Stable Audio Open 1.0 (`.saudio`). Repeated
+requests for the same checkpoint reuse its Python process. On a model switch,
+Slugbot waits for the previous Python process to exit before starting the next
+one. One-shot model commands, including Stable Audio Small variants, also
+release the resident worker before starting.
 
-## Requirements
+Large image-model checkpoint files are read with Linux `O_DIRECT` through
+`checkpoint_loader.py`, bypassing the filesystem page cache. The loader also
+requests eviction of old cached pages for each checkpoint. It never silently
+falls back to cached reads. Config and tokenizer files use ordinary reads.
+Temporary CPU loading buffers are released after transfer; inactive image models
+are not retained in RAM. Switching models therefore reads weights from disk again.
 
-- Python 3.11+
-- CUDA-capable GPU with ~8GB VRAM (for schnell model)
-- UV package manager
-- HuggingFace account with model access
+The workers launch their project's `.venv/bin/python` directly so that forced
+shutdown can terminate the process that owns the model. Run `uv sync` in each
+worker's Python project after dependency changes. Shutdown releases the current
+resident model.
 
-## Setup Instructions
+## Installation
 
-### 1. Install UV (if not already installed)
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-### 2. Sync the Python environment
-
-```bash
-cd pyproject/flux
-uv sync
-```
-
-### 3. HuggingFace Authentication (REQUIRED)
-
-The Flux.1-schnell model is gated and requires authentication:
-
-1. Create a HuggingFace account at https://huggingface.co
-2. Accept the license at https://huggingface.co/black-forest-labs/FLUX.1-schnell
-3. Create an access token at https://huggingface.co/settings/tokens
-
-**Option A: Environment variable (recommended for deployment)**
-
-Set `HF_TOKEN` in your environment:
-
-```bash
-export HF_TOKEN="hf_your_token_here"
-```
-
-Add this to `~/.bashrc` or `~/.zshrc` to persist it.
-
-**Option B: CLI login (stores in ~/.cache/huggingface)**
+Use Python 3.11+, CUDA, and `uv`. The tested Diffusers commit is pinned in
+`pyproject.toml` and `uv.lock`.
 
 ```bash
 cd pyproject/flux
-uv run huggingface-cli login
+uv sync --locked
+uv run --locked generate_klein.py --download-only
+uv run --locked generate_klein.py --prompt 'a red cabin beside a lake' --seed 42 --output /tmp/klein.png
 ```
 
-Enter your token when prompted.
+Schnell uses local NF4 transformer, FP8 T5, CLIP, and VAE files in `flux-files/`.
+Klein uses the official components in `klein-files/`; downloading excludes the
+duplicate root single-file checkpoint. Both directories are ignored by Git.
+Use `generate_klein.py --offload` for standalone trials when another model
+occupies the GPU. Bot workers use full residency. Rebuild/restart Slugbot to pick
+up the four-command routing and shared residency manager.
 
-### 4. Pre-download Models (optional)
+## Commands
 
-Models are downloaded automatically on first run. To pre-download:
+```text
+.simagine --seed 42 e :-1.35
+.sedit --strength 0.75 make it glow :-1.35
+.simagine2 --seed 42 e :-1.35
+.sedit2 make it glow :-1.35
+```
+
+Reply to an image or attach one for either edit command. `.sedit` accepts strength
+from 0 to 1 (default 0.75). `.sedit2` uses Klein reference conditioning and rejects
+`--strength` because it has no equivalent in that pipeline.
+
+Text-to-image defaults to 512×512. Both edit commands default to the input image's
+dimensions after EXIF orientation; `--width` and `--height` override their respective
+dimensions. Inputs are edge-padded to the models' 16-pixel grid, then the output is
+cropped back to the exact requested size. Both models default to four steps and a
+random seed. Explicit Klein dimensions must be multiples of 16 and guidance must
+be 1 (the default). Schnell accepts
+its legacy guidance setting, which its model ignores. Neither model supports
+`--negative`; negative whole-prompt weights remain supported.
+
+A trailing `:weight`, for example `e :-1.35`, is stripped before encoding and
+scales the **entire predicted clean latent** at every step. Finite negative
+weights are accepted without clamping for glowy, abstract effects. This is x0
+scaling, not conditional/unconditional CFG. Both implementations use their
+sampler's actual current sigma and leave `:1` on the original sampling path.
+
+## Tests
 
 ```bash
 cd pyproject/flux
-uv run python -c "from diffusers import FluxPipeline; FluxPipeline.from_pretrained('black-forest-labs/FLUX.1-schnell')"
+uv run --locked python -m unittest test_generate_local test_fp8_loader test_klein_prompt_weight test_generate_klein test_edit_dimensions
 ```
 
-## Testing
+Tests cover shifted scheduler math, bitwise unit-weight equivalence, a tiny real
+Klein pipeline, JSON worker reuse, prompt stripping, edit inputs, and rejection
+of nonfinite decoded images before conversion to PNG. Edit-size regressions cover
+portrait/landscape images, odd dimensions, EXIF rotation, explicit size overrides,
+and text-only defaults after edits in the same worker.
 
-### Text-to-Image
-
-```bash
-cd pyproject/flux
-uv run generate.py --prompt "a cat wearing a top hat" --output test.png
-```
-
-### Image-to-Image
-
-```bash
-cd pyproject/flux
-uv run generate.py --prompt "make it a painting" --init_image test.png --output test_edited.png
-```
-
-## Command Line Options
-
-```
---prompt          Text prompt (required)
---output          Output file path (default: output.png)
---progress_file   File for progress tracking
---init_image      Input image for img2img mode
---strength        Img2img strength 0.0-1.0 (default: 0.75)
---width           Output width (default: 1024)
---height          Output height (default: 1024)
---steps           Inference steps (default: 4)
---guidance_scale  CFG scale (default: 0.0 for schnell)
---seed            RNG seed, -1 for random (default: -1)
-```
-
-## Notes
-
-- Flux.1-schnell uses 4 steps by default (optimized for speed)
-- Guidance scale of 0.0 is recommended for schnell
-- VRAM usage: ~8GB for 1024x1024 images
-- First run will download ~24GB of model weights
+Go tests additionally cover all four command registrations, worker reuse, exclusive
+model switching, concurrent requests, option routing, and failure recovery.

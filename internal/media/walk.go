@@ -1,27 +1,48 @@
 package media
 
-import "github.com/bwmarrin/discordgo"
+import (
+	"strings"
+
+	"github.com/bwmarrin/discordgo"
+)
 
 func walkMessage(msg *discordgo.Message) []Candidate {
 	if msg == nil {
 		return nil
 	}
-	var out []Candidate
+	var embeds, out []Candidate
+	for _, embed := range msg.Embeds {
+		embeds = append(embeds, candidatesFromEmbed(embed)...)
+	}
 	for _, att := range msg.Attachments {
 		if att == nil || att.URL == "" {
 			continue
 		}
-		out = append(out, Candidate{
-			Kind:     Classify(att.URL, att.ContentType, att.Filename),
+		kind := Classify(att.URL, att.ContentType, att.Filename)
+		// Discord's IS_ANIMATED attachment flag describes how to present the media.
+		const isAnimated discordgo.MessageAttachmentFlags = 1 << 5
+		candidate := Candidate{
+			Kind:     kind,
 			URL:      att.URL,
 			MIME:     att.ContentType,
 			Filename: att.Filename,
 			Source:   SourceAttachment,
-		})
+		}
+		if att.Flags&isAnimated != 0 && (kind == KindVideo || kind == KindImage) {
+			candidate.Kind = KindGif
+			candidate.videoBackedGIF = kind == KindVideo
+		} else if kind == KindVideo {
+			for _, embed := range embeds {
+				if embed.Kind == KindGif && (embed.URL == att.URL || embed.URL == att.ProxyURL) {
+					candidate.Kind = KindGif
+					candidate.videoBackedGIF = true
+					break
+				}
+			}
+		}
+		out = append(out, candidate)
 	}
-	for _, embed := range msg.Embeds {
-		out = append(out, candidatesFromEmbed(embed)...)
-	}
+	out = append(out, embeds...)
 	for _, component := range msg.Components {
 		out = append(out, candidatesFromComponent(component)...)
 	}
@@ -42,6 +63,39 @@ func candidatesFromEmbed(embed *discordgo.MessageEmbed) []Candidate {
 			URL:    u,
 			Source: SourceEmbed,
 		})
+	}
+	// A GIFV poster can be a still even when Discord provides a full animation.
+	animated := embed.Type == discordgo.EmbedTypeGifv ||
+		(embed.Provider != nil && strings.EqualFold(embed.Provider.Name, "Tenor"))
+	if animated {
+		var video string
+		if embed.Video != nil {
+			video = embed.Video.URL
+		}
+		if video == "" && Classify(embed.URL, "", "") == KindVideo {
+			video = embed.URL
+		}
+		if embed.Image != nil && Classify(embed.Image.URL, "", "") == KindGif {
+			add(embed.Image.URL)
+		} else if Classify(embed.URL, "", "") == KindGif {
+			add(embed.URL)
+		} else if video != "" {
+			out = append(out, Candidate{Kind: KindGif, URL: video, Source: SourceEmbed,
+				videoBackedGIF: Classify(video, "", "") != KindGif})
+		}
+		// Keep the original video representation available to video-only requests.
+		if Classify(video, "", "") == KindVideo {
+			add(video)
+		}
+		if len(out) == 0 && embed.Thumbnail != nil {
+			for _, u := range []string{embed.Thumbnail.URL, embed.Thumbnail.ProxyURL} {
+				if Classify(u, "", "") == KindGif {
+					add(u)
+					break
+				}
+			}
+		}
+		return out
 	}
 	if embed.Image != nil {
 		add(embed.Image.URL)

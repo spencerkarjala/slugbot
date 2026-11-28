@@ -144,6 +144,9 @@ fn main() -> Result<()> {
     unsafe { launch.launch(cfg)? };
 
     let frames_buf = stream.clone_dtoh(&dst_gpu)?;
+    if args.output.is_dir() {
+        return sim_gpu_core::write_frame_directory(&args.output, &frames_buf, dst_w, dst_h);
+    }
     let delays = sim_gpu_core::output_delays(&input, n as usize, DEFAULT_DELAY_CENTI);
     sim_gpu_core::write_rgba_gif(
         &args.output,

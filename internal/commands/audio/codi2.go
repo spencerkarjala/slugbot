@@ -10,9 +10,8 @@ import (
 	"slugbot/internal/commands"
 	"slugbot/internal/commands/traits"
 	"slugbot/internal/discord"
+	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
-
-	"github.com/bwmarrin/discordgo"
 )
 
 // Codi2Command is an experimental, single-file CoDiCodec mangler. Unlike .scodi
@@ -103,7 +102,7 @@ func (c *Codi2Command) collectWavURL() (string, error) {
 	if urls := audioURLs(c.Message.Attachments); len(urls) > 0 {
 		return urls[0], nil
 	}
-	msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, "", "", "")
+	msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, c.Message.ID, "", "")
 	if err != nil {
 		return "", fmt.Errorf("could not fetch chat history: %w", err)
 	}
@@ -123,27 +122,13 @@ func (cmd *Codi2Command) Apply() error {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	triggeringMessage := &discordgo.MessageReference{
-		MessageID: cmd.Message.ID,
-		ChannelID: cmd.Message.ChannelID,
-	}
-
 	version, pyFlags, err := parseCodi2Args(strings.Fields(cmd.Message.Content))
 	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error()+"\n"+cmd.Usage(), triggeringMessage)
-		return err
+		return fmt.Errorf("%w\n%s", err, cmd.Usage())
 	}
 
-	fp, err := discord.NewFilePollMessage(
-		discord.ConcreteSession{Session: cmd.Session},
-		cmd.Message.ChannelID,
-		triggeringMessage.MessageID,
-		1*time.Second,
-	)
+	fp, err := cmd.StartProgress("Looking up an audio file…")
 	if err != nil {
-		return fmt.Errorf("failed to init progress poller: %w", err)
-	}
-	if err := fp.Start("Looking up an audio file…"); err != nil {
 		return fmt.Errorf("failed to start progress poller: %w", err)
 	}
 	defer fp.Stop()
@@ -151,11 +136,10 @@ func (cmd *Codi2Command) Apply() error {
 
 	url, err := cmd.collectWavURL()
 	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error(), triggeringMessage)
 		return err
 	}
 
-	if updateErr := fp.Message.Update(fmt.Sprintf("Mangling `%s` (%s)…", filenameFromURL(url), version)); updateErr != nil {
+	if updateErr := fp.Update(fmt.Sprintf("Mangling `%s` (%s)…", filenameFromURL(url), version)); updateErr != nil {
 		slog.Warn("failed to update poll message: ", updateErr)
 	}
 
@@ -183,13 +167,12 @@ func (cmd *Codi2Command) Apply() error {
 	command.Stderr = os.Stderr
 	command.Dir = codi2ProjectDir
 
-	if err := command.Run(); err != nil {
+	if err := modelexec.Models.RunTransient(command.Run); err != nil {
 		err = fmt.Errorf("error during codi2 %s generation: %w", version, err)
 		if stopErr := fp.Stop(); stopErr != nil {
 			err = fmt.Errorf("%w; during handling, another error occurred: %w", err, stopErr)
 		}
 		slog.Error(err.Error())
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, err.Error(), triggeringMessage)
 		return err
 	}
 
@@ -208,29 +191,21 @@ func (cmd *Codi2Command) Apply() error {
 		))
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
 		defer os.Remove(opusPath)
 		uploadPath, uploadName = opusPath, opusName
 	}
 
-	sendErr := sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, uploadPath, uploadName)
+	sendErr := cmd.ReplyFile(uploadPath, uploadName)
 	if sendErr != nil && isPayloadTooLarge(sendErr) && strings.HasSuffix(uploadPath, ".flac") {
 		slog.Info("Discord returned 413 for FLAC upload; transcoding to Opus 128k and retrying")
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
 		defer os.Remove(opusPath)
-		sendErr = sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, opusPath, opusName)
+		sendErr = cmd.ReplyFile(opusPath, opusName)
 	}
-	if sendErr != nil {
-		cmd.Session.ChannelMessageSend(cmd.Message.ChannelID, "Failed to send file: "+sendErr.Error())
-		return sendErr
-	}
-	return nil
+	return sendErr
 }

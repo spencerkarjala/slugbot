@@ -1,0 +1,187 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/png"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/stretchr/testify/require"
+
+	"slugbot/internal/commands"
+)
+
+func TestMagikCommand(t *testing.T) {
+	if _, err := exec.LookPath("magick"); err != nil {
+		t.Skip("ImageMagick is required for the magik integration test")
+	}
+	// Odd, non-square and wider than the 800-pixel working image.
+	src := image.NewGray(image.Rect(0, 0, 813, 47))
+	for y := 0; y < src.Rect.Dy(); y++ {
+		for x := 0; x < src.Rect.Dx(); x++ {
+			src.SetGray(x, y, color.Gray{Y: uint8(x*y + x)})
+		}
+	}
+	var input bytes.Buffer
+	require.NoError(t, png.Encode(&input, src))
+	warp := func(command string) image.Image {
+		t.Helper()
+		data := runImageCommand(t, command, "input.png", "processed.png", input.Bytes())
+		out, err := png.Decode(bytes.NewReader(data))
+		require.NoError(t, err)
+		require.Equal(t, src.Bounds(), out.Bounds())
+		return out
+	}
+	require.Equal(t, warp(".sim magik"), warp(".sim magik -scale 2.0"))
+	require.NotEqual(t, warp(".sim magik -scale 1"), warp(".sim magik -scale 10"))
+	warp(".sim magik -scale 4.5")
+
+	// The second GIF frame is a patch. Both output frames need the full canvas.
+	palette := color.Palette{color.Black, color.White}
+	first := image.NewPaletted(image.Rect(0, 0, 31, 19), palette)
+	patch := image.NewPaletted(image.Rect(3, 2, 10, 8), palette)
+	for i := range patch.Pix {
+		patch.Pix[i] = 1
+	}
+	input.Reset()
+	require.NoError(t, gif.EncodeAll(&input, &gif.GIF{
+		Image: []*image.Paletted{first, patch}, Delay: []int{7, 19}, LoopCount: 3,
+	}))
+	data := runImageCommand(t, ".sim magik", "input.gif", "processed.webp", input.Bytes())
+	checkWebP(t, data, 31, 19, 4, []float64{0.07, 0.19})
+	retimed := runImageCommand(t, ".sim frametime 73", "processed.webp", "processed.webp", data)
+	checkWebP(t, retimed, 31, 19, 4, []float64{0.073, 0.073})
+}
+
+func TestMagikReplyToTenorGIF(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe", "magick"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is required for the GIFV integration test", tool)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "animation.mp4")
+	// Four distinct frames, a fifth of a second each.
+	src := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+		"testsrc=size=64x48:rate=5:duration=0.8", "-f", "lavfi", "-i", "sine=frequency=500:duration=0.8", "-c:a", "aac", "-c:v", "mpeg4", "-pix_fmt", "yuv420p", path)
+	log, err := src.CombinedOutput()
+	require.NoError(t, err, string(log))
+	clip, err := os.ReadFile(path)
+	require.NoError(t, err)
+	// The same bytes uploaded as a video must stay a video, with the original audio.
+	video := runImageCommand(t, ".sim magik", "source.mp4", "processed.mp4", clip)
+	edited := filepath.Join(t.TempDir(), "edited.mp4")
+	require.NoError(t, os.WriteFile(edited, video, 0600))
+	probe, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name,duration", "-of", "csv=p=0", edited).Output()
+	require.NoError(t, err)
+	require.Contains(t, string(probe), "h264,0.800000")
+	require.Contains(t, strings.ToLower(string(probe)), "aac")
+	const videoURL = "https://media.tenor.com/example/tenor.mp4?token=a%2Bb+c"
+	reply := &discordgo.Message{ID: "10", ChannelID: "2", Embeds: []*discordgo.MessageEmbed{{
+		Type: discordgo.EmbedTypeGifv, URL: "https://tenor.com/view/example-gif-123",
+		Provider:  &discordgo.MessageEmbedProvider{Name: "Tenor"},
+		Thumbnail: &discordgo.MessageEmbedThumbnail{URL: "https://media.tenor.com/example/tenor.png"},
+		Video:     &discordgo.MessageEmbedVideo{URL: videoURL},
+	}}}
+	oldClient := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = oldClient })
+	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, videoURL, req.URL.String())
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(clip))}, nil
+	})}
+	for _, tc := range []struct {
+		name   string
+		inline *discordgo.Message
+	}{
+		{"included reply", reply},
+		{"fetched reply", nil},
+		{"incomplete embed", &discordgo.Message{ID: "10", Embeds: []*discordgo.MessageEmbed{{URL: reply.Embeds[0].URL}}}},
+		{"animated MP4 attachment", &discordgo.Message{ID: "10", Attachments: []*discordgo.MessageAttachment{{
+			URL: videoURL, ContentType: "video/mp4", Filename: "clip.mp4", Flags: 1 << 5,
+		}}}},
+		{"GIF filename serving MP4", &discordgo.Message{ID: "10", Attachments: []*discordgo.MessageAttachment{{
+			URL: videoURL, ContentType: "image/gif", Filename: "clip.gif",
+		}}}},
+		{"attachment presented as GIFV", &discordgo.Message{ID: "10", Embeds: reply.Embeds,
+			Attachments: []*discordgo.MessageAttachment{{URL: videoURL, ContentType: "video/mp4", Filename: "clip.mp4"}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session, err := discordgo.New("Bot test")
+			require.NoError(t, err)
+			var animation []byte
+			session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodGet {
+					require.NotSame(t, reply, tc.inline)
+					require.Equal(t, "10", filepath.Base(req.URL.Path))
+					body, err := json.Marshal(reply)
+					require.NoError(t, err)
+					return discordResponse(string(body)), nil
+				}
+				file, header, err := req.FormFile("files[0]")
+				require.NoError(t, err)
+				defer file.Close()
+				require.Equal(t, "processed.webp", header.Filename)
+				require.Equal(t, "image/webp", header.Header.Get("Content-Type"))
+				animation, err = io.ReadAll(file)
+				require.NoError(t, err)
+				return discordResponse(`{"id":"reply"}`), nil
+			})
+			msg := &discordgo.Message{ID: "11", ChannelID: "2", Content: ".sim magik",
+				Author: &discordgo.User{ID: "3"}, MessageReference: &discordgo.MessageReference{MessageID: "10"},
+				ReferencedMessage: tc.inline}
+			require.NoError(t, dispatchCommand(commands.Command{Session: session, Message: &discordgo.MessageCreate{Message: msg}}))
+			checkWebP(t, animation, 64, 48, 0, []float64{0.2, 0.2, 0.2, 0.2})
+		})
+	}
+}
+
+// Check the container, canvas, loop count, and each displayed frame's duration.
+func checkWebP(t *testing.T, data []byte, width, height, loops int, durations []float64) {
+	t.Helper()
+	require.GreaterOrEqual(t, len(data), 12)
+	require.Equal(t, "WEBP", string(data[8:12]))
+	loopOffset := bytes.Index(data, []byte("ANIM"))
+	require.GreaterOrEqual(t, loopOffset, 0)
+	require.Equal(t, loops, int(binary.LittleEndian.Uint16(data[loopOffset+12:])))
+	path := filepath.Join(t.TempDir(), "reply.webp")
+	require.NoError(t, os.WriteFile(path, data, 0600))
+	frames, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "frame=width,height,duration_time", "-of", "json", path).Output()
+	require.NoError(t, err)
+	var info struct {
+		Frames []struct {
+			Width, Height int
+			Duration      string `json:"duration_time"`
+		}
+	}
+	require.NoError(t, json.Unmarshal(frames, &info))
+	require.Len(t, info.Frames, len(durations))
+	for i, frame := range info.Frames {
+		require.Equal(t, width, frame.Width)
+		require.Equal(t, height, frame.Height)
+		d, err := strconv.ParseFloat(frame.Duration, 64)
+		require.NoError(t, err)
+		require.InDelta(t, durations[i], d, 0.000001)
+	}
+}
+
+func TestMagikRejectsInvalidOptions(t *testing.T) {
+	for _, args := range []string{"-scale", "-scale 0.9", "-scale 10.1", "-scale NaN", "-scale Inf", "-size 5", "-scale 2 extra"} {
+		command := commandHandlers["magik"]()
+		command.SetContext(commands.Command{Session: &discordgo.Session{}, Message: &discordgo.MessageCreate{
+			Message: &discordgo.Message{Content: ".sim magik " + args},
+		}})
+		require.ErrorContains(t, command.Validate(), ".sim magik", args)
+	}
+}

@@ -11,11 +11,10 @@ import (
 
 	"slugbot/internal/commands"
 	"slugbot/internal/commands/traits"
-	"slugbot/internal/discord"
+	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
 
 	"github.com/BurntSushi/toml"
-	"github.com/bwmarrin/discordgo"
 )
 
 func normalizeTOML(s string) string {
@@ -66,10 +65,6 @@ func (c *StableAudioWithConfigCommand) makeFilename(params *StableAudioWithConfi
 	baseString = forwardSlashRegex.ReplaceAllString(baseString, "")
 
 	return fmt.Sprintf("saudio-%s-%d.wav", baseString, timestamp)
-}
-
-func (c *StableAudioWithConfigCommand) SetContext(s *discordgo.Session, m *discordgo.MessageCreate) {
-	c.Command.SetContext(s, m)
 }
 
 func (c *StableAudioWithConfigCommand) Usage() string {
@@ -127,29 +122,15 @@ func (cmd *StableAudioWithConfigCommand) Apply() error {
 		return fmt.Errorf("failed to parse toml: %w", err)
 	}
 
-	triggeringMessage := &discordgo.MessageReference{
-		MessageID: cmd.Message.ID,
-		ChannelID: cmd.Message.ChannelID,
-	}
-
 	toml := content
-
-	fp, err := discord.NewFilePollMessage(
-		discord.ConcreteSession{Session: cmd.Session},
-		triggeringMessage.ChannelID,
-		triggeringMessage.MessageID,
-		1*time.Second,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to init progress poller: %w", err)
-	}
 
 	timestamp := time.Now().Unix()
 	outFile := cmd.makeFilename(params, timestamp)
 
 	initMsgString := fmt.Sprintf("Generating audio for file %s...", outFile)
 	slog.Info(initMsgString)
-	if err := fp.Start(initMsgString); err != nil {
+	fp, err := cmd.StartProgress(initMsgString)
+	if err != nil {
 		return fmt.Errorf("failed to start progress poller: %w", err)
 	}
 	defer fp.Stop()
@@ -213,46 +194,16 @@ func (cmd *StableAudioWithConfigCommand) Apply() error {
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 
-	if err := command.Run(); err != nil {
+	if err := modelexec.Models.RunTransient(command.Run); err != nil {
 		err = fmt.Errorf("error during audio generation: %w", err)
 		if stopErr := fp.Stop(); stopErr != nil {
 			err = fmt.Errorf("%w; during handling, another error occurred: %w", err, stopErr)
 		}
 		slog.Error(err.Error())
 
-		errorMessage, createMessageErr := discord.NewMessage(discord.ConcreteSession{Session: cmd.Session}, cmd.Message.ChannelID)
-		if createMessageErr != nil {
-			err = fmt.Errorf("%w; when creating a new discord message, another error occurred: %w", err, createMessageErr)
-			return err
-		}
-
-		if sendMessageErr := errorMessage.Create(err.Error()); sendMessageErr != nil {
-			err = fmt.Errorf("%w; when sending the error message to discord, another error occurred: %w", err, sendMessageErr)
-		}
-
 		return err
 	}
 
 	// Send the resulting audio file back to the Discord channel
-	file, err := os.Open(outFile)
-	if err != nil {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, "Failed to open output file: "+err.Error(), triggeringMessage)
-		return err
-	}
-	defer file.Close()
-
-	finalMessage := &discordgo.MessageSend{
-		Files: []*discordgo.File{{
-			Name:   outFile,
-			Reader: file,
-		}},
-		Reference: triggeringMessage,
-	}
-
-	if _, err := cmd.Session.ChannelMessageSendComplex(cmd.Message.ChannelID, finalMessage); err != nil {
-		cmd.Session.ChannelMessageSend(cmd.Message.ChannelID, "Failed to send file: "+err.Error())
-		return err
-	}
-
-	return nil
+	return cmd.ReplyFile(outFile, outFile)
 }

@@ -3,6 +3,8 @@ package media
 import (
 	"fmt"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -40,7 +42,11 @@ func Find(
 				if !kindsContain(r.Kinds, cand.Kind) {
 					continue
 				}
-				results[i] = append(results[i], decodeURL(cand))
+				cand = decodeURL(cand)
+				if r.accept != nil && !r.accept(cand) {
+					continue
+				}
+				results[i] = append(results[i], cand)
 				remaining[i]--
 				break
 			}
@@ -56,14 +62,21 @@ func Find(
 	}
 
 	if msg.MessageReference != nil {
-		reply, err := session.ChannelMessage(msg.ChannelID, msg.MessageReference.MessageID)
-		if err == nil && consume(walkMessage(reply)) {
+		before := slices.Clone(remaining)
+		if consume(walkMessage(msg.ReferencedMessage)) {
 			return results, nil
+		}
+		// A reply can arrive before Discord finishes populating its embed.
+		if slices.Equal(before, remaining) {
+			reply, err := session.ChannelMessage(msg.ChannelID, msg.MessageReference.MessageID)
+			if err == nil && consume(walkMessage(reply)) {
+				return results, nil
+			}
 		}
 	}
 
 	if historyLimit > 0 {
-		msgs, err := session.ChannelMessages(msg.ChannelID, historyLimit, "", "", "")
+		msgs, err := session.ChannelMessages(msg.ChannelID, historyLimit, msg.ID, "", "")
 		if err == nil {
 			for _, m := range msgs {
 				if m.ID == msg.ID {
@@ -77,6 +90,33 @@ func Find(
 	}
 
 	return results, fmt.Errorf("could not satisfy media request: %s", missingSummary(reqs, remaining))
+}
+
+// FindVideoFile applies format restrictions after opening ambiguous image formats.
+// A static WebP in history must not hide an older animation from frametime.
+func FindVideoFile(session *discordgo.Session, msg *discordgo.MessageCreate, kinds []Kind) (*VideoFile, func(), error) {
+	var file *VideoFile
+	var cleanup func()
+	var openErr error
+	req := Request{Count: 1, Kinds: []Kind{KindImage, KindGif, KindVideo}}
+	req.accept = func(c Candidate) bool {
+		if !kindsContain(kinds, c.Kind) {
+			ext := extOf(c.URL, c.Filename)
+			if c.Kind != KindImage || !kindsContain(kinds, KindGif) || (ext != ".webp" && ext != ".apng") {
+				return false
+			}
+		}
+		file, cleanup, openErr = OpenVideoFile(c)
+		if openErr != nil || kindsContain(kinds, file.Kind) {
+			return true
+		}
+		cleanup()
+		return false
+	}
+	if _, err := Find(session, msg, []Request{req}, DefaultHistoryLimit); err != nil {
+		return nil, nil, err
+	}
+	return file, cleanup, openErr
 }
 
 func kindsContain(ks []Kind, k Kind) bool {
@@ -98,7 +138,8 @@ func done(remaining []int) bool {
 }
 
 func decodeURL(c Candidate) Candidate {
-	if c.URL == "" {
+	// Signed media URLs must retain their original escapes and literal plus signs.
+	if c.URL == "" || strings.HasPrefix(c.URL, "https://") || strings.HasPrefix(c.URL, "http://") {
 		return c
 	}
 	if dec, err := url.QueryUnescape(c.URL); err == nil {

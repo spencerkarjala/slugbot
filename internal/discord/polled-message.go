@@ -8,11 +8,13 @@ import (
 	"slugbot/internal/utils"
 )
 
-// FilePollMessage ties a Discord message to a polled‐file.
+// FilePollMessage ties a Discord message to a polled file. Its zero value
+// disables progress reporting and gives generators an empty progress path.
 type FilePollMessage struct {
 	Message    *Message
 	PolledFile *utils.PollableFile
 	done       chan struct{}
+	polling    sync.WaitGroup
 	stopOnce   sync.Once
 	FilePath   string
 }
@@ -27,9 +29,8 @@ func NewFilePollMessage(api SessionAPI, channelID string, replyToMessageID strin
 	done := make(chan struct{})
 
 	pf, err := utils.NewPollableFile(interval, func(text string) {
-		err = msg.Update(text)
-		if err != nil {
-			slog.Error("Failed to update message: %w", err)
+		if err := msg.Update(text); err != nil {
+			slog.Error("Failed to update message: ", err)
 		}
 	})
 	if err != nil {
@@ -47,18 +48,36 @@ func NewFilePollMessage(api SessionAPI, channelID string, replyToMessageID strin
 // Start sends the first message with initialText, then begins polling.
 // After Start returns, an external process can write to fp.FilePath to drive updates to the message.
 func (fpm *FilePollMessage) Start(initialText string) error {
+	if fpm.Message == nil {
+		return nil
+	}
 	if err := fpm.Message.Create(initialText); err != nil {
 		return err
 	}
-	go fpm.PolledFile.Start(fpm.done)
+	fpm.polling.Add(1)
+	go func() {
+		defer fpm.polling.Done()
+		fpm.PolledFile.Start(fpm.done)
+	}()
 	return nil
+}
+
+func (fpm *FilePollMessage) Update(text string) error {
+	if fpm.Message == nil {
+		return nil
+	}
+	return fpm.Message.Update(text)
 }
 
 // Stop halts polling and deletes the Discord message. Safe to call multiple times.
 func (fpm *FilePollMessage) Stop() error {
+	if fpm.Message == nil {
+		return nil
+	}
 	var err error
 	fpm.stopOnce.Do(func() {
 		close(fpm.done)
+		fpm.polling.Wait()
 		err = fpm.Message.Delete()
 	})
 	return err

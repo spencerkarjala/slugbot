@@ -1,24 +1,28 @@
 #!/usr/bin/env python
 """Stable Audio 3 Medium runner.
 
-Loads the medium model in fp16 (~4.6 GB on GPU) — fits comfortably on 10 GB
-once the upstream loader is patched to halve precision before moving to device.
+The normal CLI performs one generation and exits. ``--worker`` instead accepts
+one JSON request per stdin line and keeps the most recently loaded model in
+VRAM between requests.
 
 Usage:
   uv run generate.py --prompt "128 BPM tech house" --output out.flac
+  uv run generate.py --worker
 """
-import gc
-
-# Python 3.12.x has a known segfault in deduce_unreachable when collecting
-# cycles touched by PyTorch/CUDA extensions. This is a one-shot subprocess —
-# refcounting handles all real cleanup; the OS reclaims the rest on exit.
-gc.disable()
 
 import argparse
-import atexit
+from contextlib import contextmanager, redirect_stdout
+import gc
+import json
 import os
 import sys
-from typing import TextIO
+import traceback
+from typing import Iterator, TextIO
+
+# Python 3.12.x has a known segfault in deduce_unreachable when collecting
+# cycles touched by PyTorch/CUDA extensions. Request-local tensors are released
+# by refcounting; the worker process owns the model and its CUDA context.
+gc.disable()
 
 import numpy as np
 
@@ -27,10 +31,23 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 import torch
 import torchaudio
 from stable_audio_3 import StableAudioModel
+from neuron_offsets import neuron_modifications
+
+
+VALID_MODELS = (
+    "medium",
+    "medium-base",
+    "small-music",
+    "small-music-base",
+    "small-sfx",
+    "small-sfx-base",
+)
+
+WORKER_RESPONSE_PREFIX = "__SLUGBOT_SA3_RESPONSE__"
 
 
 class ProgressWriter:
-    """Wraps a stream to capture tqdm-style \\r progress lines into a file."""
+    """Wrap a stream and copy tqdm-style progress lines into a file."""
 
     def __init__(self, stream: TextIO, fname: str) -> None:
         self._stream = stream
@@ -50,14 +67,25 @@ class ProgressWriter:
         self._stream.flush()
 
 
-VALID_MODELS = (
-    "medium",
-    "medium-base",
-    "small-music",
-    "small-music-base",
-    "small-sfx",
-    "small-sfx-base",
-)
+@contextmanager
+def request_progress(fname: str | None) -> Iterator[None]:
+    """Install and remove a request-scoped progress writer."""
+    original_stderr = sys.stderr
+    if fname:
+        try:
+            open(fname, "w").close()
+        except Exception:
+            pass
+        sys.stderr = ProgressWriter(original_stderr, fname)
+    try:
+        yield
+    finally:
+        sys.stderr = original_stderr
+        if fname:
+            try:
+                os.remove(fname)
+            except OSError:
+                pass
 
 
 def vram_gb() -> float:
@@ -65,90 +93,59 @@ def vram_gb() -> float:
 
 
 def build_multi_conditioning(model, prompts, duration, device):
-    """Encode each prompt through the text conditioner and concatenate their
-    cross-attention embeddings (and masks) along the sequence axis, returning a
-    conditioning_tensors dict the low-level generate() path accepts. The model
-    then cross-attends to all prompts in one generation. Returns None for an
-    empty list."""
+    """Encode and concatenate multiple cross-attention prompt embeddings."""
     if not prompts:
         return None
     base = None
     embs, masks = [], []
-    for p in prompts:
-        ct = model.model.conditioner([{"prompt": p, "seconds_total": duration}], device)
+    for prompt in prompts:
+        ct = model.model.conditioner(
+            [{"prompt": prompt, "seconds_total": duration}], device
+        )
         if base is None:
             base = ct
         emb, mask = ct["prompt"]
         embs.append(emb)
         masks.append(mask)
-    out = dict(base)  # keep seconds_total etc., replace the prompt embeddings
+    out = dict(base)
     out["prompt"] = (torch.cat(embs, dim=1), torch.cat(masks, dim=1))
     return out
 
 
 def pad_prompt_to(ct, target_len):
-    """Pad a conditioning dict's cross-attn sequence up to target_len with masked
-    zero tokens. CFG stacks positive and negative conditioning on the batch axis
-    and builds the null embed as zeros_like(positive), so the two must share a
-    sequence length — this lets unequal prompt counts coexist."""
+    """Pad a conditioning dict's cross-attention sequence to target_len."""
     emb, mask = ct["prompt"]
     cur = emb.shape[1]
     if cur >= target_len:
         return ct
     pad = target_len - cur
-    emb = torch.nn.functional.pad(emb, (0, 0, 0, pad))      # pad sequence dim
-    mask = torch.nn.functional.pad(mask, (0, pad))          # padded tokens stay masked
+    emb = torch.nn.functional.pad(emb, (0, 0, 0, pad))
+    mask = torch.nn.functional.pad(mask, (0, pad))
     out = dict(ct)
     out["prompt"] = (emb, mask)
     return out
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Stable Audio 3 with INT8 quantization")
-    parser.add_argument("--model", default="medium", choices=VALID_MODELS)
-    parser.add_argument("--prompt", action="append", required=True,
-                        help="positive prompt; repeat to attend to multiple prompts at once")
-    parser.add_argument("--negative_prompt", action="append", default=None,
-                        help="negative prompt; repeat for multiple")
-    parser.add_argument("--output", default="output.flac")
-    parser.add_argument("--length", type=float, default=30.0)
-    parser.add_argument("--steps", type=int, default=50)
-    parser.add_argument("--cfg_scale", type=float, default=7.0)
-    parser.add_argument("--apg_scale", type=float, default=1.0)
-    parser.add_argument("--init_noise_level", type=float, default=0.7)
-    parser.add_argument("--seed", type=int, default=-1)
-    parser.add_argument("--init_audio", default=None)
-    parser.add_argument("--inpaint_audio", default=None)
-    parser.add_argument("--inpaint_start", type=float, default=None)
-    parser.add_argument("--inpaint_end", type=float, default=None)
-    parser.add_argument("--progress_file", default=None)
-    args = parser.parse_args()
+def load_model(model_name: str):
+    print(f"Loading Stable Audio 3 model '{model_name}'...", flush=True)
+    model = StableAudioModel.from_pretrained(model_name)
+    print(f"VRAM after load: {vram_gb():.2f} GB", flush=True)
+    return model
 
-    if args.progress_file:
-        try:
-            open(args.progress_file, "w").close()
-        except Exception:
-            pass
 
-        def _cleanup():
-            try:
-                os.remove(args.progress_file)
-            except OSError:
-                pass
+def generate_audio(args: argparse.Namespace, model) -> None:
+    """Run one request with an already-loaded model and save its output."""
+    with neuron_modifications(model, args.neuron_offsets, deltas=args.neuron_deltas):
+        _generate_audio(args, model)
 
-        atexit.register(_cleanup)
-        sys.stderr = ProgressWriter(sys.stderr, args.progress_file)
 
+def _generate_audio(args: argparse.Namespace, model) -> None:
     seed = args.seed
     if seed < -1:
         raise ValueError("Seed must be >= -1")
     if seed == -1:
         seed = int(np.random.randint(0, 2**31 - 1))
     print(f"Using seed: {seed}", flush=True)
-
-    print(f"Loading Stable Audio 3 model '{args.model}'...", flush=True)
-    model = StableAudioModel.from_pretrained(args.model)
-    print(f"VRAM after load: {vram_gb():.2f} GB", flush=True)
 
     init_audio = None
     if args.init_audio:
@@ -162,22 +159,19 @@ def main() -> None:
         waveform, sr = torchaudio.load(args.inpaint_audio)
         inpaint_audio = (sr, waveform)
 
-    prompts = args.prompt                     # list (action="append")
-    neg_prompts = args.negative_prompt or []  # list or []
-
+    prompts = args.prompt
+    neg_prompts = args.negative_prompt or []
     print(
         f"Generating {args.length}s audio with {args.steps} steps, "
         f"cfg_scale={args.cfg_scale}, {len(prompts)} prompt(s) / "
         f"{len(neg_prompts)} negative(s)...",
         flush=True,
     )
-    # The upstream `sample_size` default of 5,292,032 samples = exactly 120s at
-    # 44.1 kHz, capping `_adapt_sample_size` and silently truncating anything
-    # longer. Override so duration is the real ceiling (with 30s headroom for
-    # alignment / padding inside the upstream).
+
+    # The upstream default silently caps generation at 120 seconds. Add enough
+    # headroom that the requested duration remains the actual ceiling.
     sr = model.model.sample_rate
     sample_size = int((args.length + 30.0) * sr)
-
     common = dict(
         duration=args.length,
         steps=args.steps,
@@ -192,18 +186,23 @@ def main() -> None:
         inpaint_mask_end_seconds=args.inpaint_end,
     )
 
+    if torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats()
+
     if len(prompts) > 1 or len(neg_prompts) > 1:
-        # Multi-prompt: build combined cross-attention conditioning and feed the
-        # low-level path. Positive and negative must share a sequence length, so
-        # pad the shorter to match.
         device = model.device
         pos_ct = build_multi_conditioning(model, prompts, args.length, device)
         neg_ct = build_multi_conditioning(model, neg_prompts, args.length, device)
         if neg_ct is not None:
-            target_len = max(pos_ct["prompt"][0].shape[1], neg_ct["prompt"][0].shape[1])
+            target_len = max(
+                pos_ct["prompt"][0].shape[1], neg_ct["prompt"][0].shape[1]
+            )
             pos_ct = pad_prompt_to(pos_ct, target_len)
             neg_ct = pad_prompt_to(neg_ct, target_len)
-        print(f"  multi-prompt cross-attn seq len: {pos_ct['prompt'][0].shape[1]}", flush=True)
+        print(
+            f"  multi-prompt cross-attn seq len: {pos_ct['prompt'][0].shape[1]}",
+            flush=True,
+        )
         audio = model.generate(
             conditioning_tensors=pos_ct,
             negative_conditioning_tensors=neg_ct,
@@ -215,7 +214,13 @@ def main() -> None:
             negative_prompt=(neg_prompts[0] if neg_prompts else None),
             **common,
         )
-    print(f"VRAM peak during generation: {torch.cuda.max_memory_allocated() / 1024**3:.2f} GB", flush=True)
+
+    if torch.cuda.is_available():
+        print(
+            "VRAM peak during generation: "
+            f"{torch.cuda.max_memory_allocated() / 1024**3:.2f} GB",
+            flush=True,
+        )
 
     sample_rate = model.model.sample_rate
     out = audio[0].to(torch.float32).cpu()
@@ -225,6 +230,109 @@ def main() -> None:
     out = out.clamp(-1, 1).mul(32767).to(torch.int16)
     torchaudio.save(args.output, out, sample_rate)
     print(f"Saved audio to {args.output}", flush=True)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Stable Audio 3 medium runner")
+    parser.add_argument(
+        "--worker", action="store_true", help="read newline-delimited JSON requests"
+    )
+    parser.add_argument("--model", default="medium", choices=VALID_MODELS)
+    parser.add_argument(
+        "--prompt", action="append", help="positive prompt; repeat for multiple"
+    )
+    parser.add_argument(
+        "--negative_prompt",
+        action="append",
+        default=None,
+        help="negative prompt; repeat for multiple",
+    )
+    parser.add_argument("--output", default="output.flac")
+    parser.add_argument("--length", type=float, default=30.0)
+    parser.add_argument("--steps", type=int, default=50)
+    parser.add_argument("--cfg_scale", type=float, default=7.0)
+    parser.add_argument("--apg_scale", type=float, default=1.0)
+    parser.add_argument("--init_noise_level", type=float, default=0.7)
+    parser.add_argument("--seed", type=int, default=-1)
+    parser.add_argument("--init_audio", default=None)
+    parser.add_argument("--inpaint_audio", default=None)
+    parser.add_argument("--inpaint_start", type=float, default=None)
+    parser.add_argument("--inpaint_end", type=float, default=None)
+    parser.add_argument("--progress_file", default=None)
+    parser.add_argument("--neuron_offsets", type=json.loads, default=None)
+    parser.add_argument("--neuron_deltas", action="store_true")
+    return parser
+
+
+def validate_args(args: argparse.Namespace) -> None:
+    if not args.prompt:
+        raise ValueError("at least one prompt is required")
+
+
+def args_from_request(
+    parser: argparse.ArgumentParser, payload: dict
+) -> argparse.Namespace:
+    args = parser.parse_args([])
+    for key, value in payload.items():
+        if not hasattr(args, key) or key == "worker":
+            raise ValueError(f"unknown worker request field: {key}")
+        setattr(args, key, value)
+    validate_args(args)
+    return args
+
+
+def emit_worker_response(stream: TextIO, ok: bool, error: str = "") -> None:
+    response = json.dumps({"ok": ok, "error": error}, separators=(",", ":"))
+    stream.write(WORKER_RESPONSE_PREFIX + response + "\n")
+    stream.flush()
+
+
+def serve_worker(parser: argparse.ArgumentParser) -> None:
+    """Serve requests serially while retaining one model in VRAM."""
+    protocol_out = sys.stdout
+    loaded_model = None
+    loaded_model_name = None
+
+    print("Stable Audio 3 worker ready", file=sys.stderr, flush=True)
+    for raw_request in sys.stdin:
+        try:
+            payload = json.loads(raw_request)
+            args = args_from_request(parser, payload)
+            with redirect_stdout(sys.stderr), request_progress(args.progress_file):
+                if loaded_model is None:
+                    loaded_model = load_model(args.model)
+                    loaded_model_name = args.model
+                elif loaded_model_name != args.model:
+                    raise RuntimeError(
+                        f"worker has {loaded_model_name!r} loaded, received {args.model!r}"
+                    )
+                generate_audio(args, loaded_model)
+
+            # Release request-local allocator cache while retaining model
+            # allocations. Other GPU processes can use all remaining VRAM.
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            emit_worker_response(protocol_out, True)
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            emit_worker_response(
+                protocol_out, False, f"{type(exc).__name__}: {exc}"
+            )
+
+
+def main() -> None:
+    parser = build_parser()
+    args = parser.parse_args()
+    if args.worker:
+        serve_worker(parser)
+        return
+
+    validate_args(args)
+    with request_progress(args.progress_file):
+        model = load_model(args.model)
+        generate_audio(args, model)
 
 
 if __name__ == "__main__":

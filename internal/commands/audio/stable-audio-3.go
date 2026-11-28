@@ -15,6 +15,7 @@ import (
 	"slugbot/internal/commands"
 	"slugbot/internal/commands/traits"
 	"slugbot/internal/discord"
+	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
 
 	"github.com/bwmarrin/discordgo"
@@ -146,6 +147,32 @@ func isStableAudio3InitAudio(filename string) bool {
 	return ok
 }
 
+// Prefer audio attached to the command, then audio on the replied-to message.
+func downloadStableAudio3Input(session *discordgo.Session, message *discordgo.MessageCreate) (string, error) {
+	for _, att := range message.Attachments {
+		if isStableAudio3InitAudio(att.Filename) {
+			return downloadAndSave(att.URL)
+		}
+	}
+	if message.MessageReference != nil {
+		refMsg, err := session.ChannelMessage(message.ChannelID, message.MessageReference.MessageID)
+		if err != nil {
+			slog.Warn("could not fetch referenced message: ", err)
+			return "", nil
+		}
+		for _, att := range refMsg.Attachments {
+			if isStableAudio3InitAudio(att.Filename) {
+				path, err := downloadAndSave(att.URL)
+				if err != nil {
+					return "", fmt.Errorf("failed to download audio input from reply")
+				}
+				return path, nil
+			}
+		}
+	}
+	return "", nil
+}
+
 // resolveStableAudio3Variant maps (size, domain, base) to the upstream model name.
 // Returns an error for combinations that don't exist in the upstream registry or
 // that aren't currently runnable on this hardware.
@@ -177,16 +204,9 @@ func resolveStableAudio3Variant(size, domain string, base bool) (StableAudio3Var
 	return "", fmt.Errorf("invalid domain %q (must be 'music' or 'fx')", domain)
 }
 
-// replyErr posts an error message as a reply to the triggering message and
-// returns the same error so callers can short-circuit cleanly.
-func (cmd *StableAudio3Command) replyErr(ref *discordgo.MessageReference, msg string) error {
-	cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, msg, ref)
-	return fmt.Errorf("%s", msg)
-}
-
-func (c *StableAudio3Command) SetContext(s *discordgo.Session, m *discordgo.MessageCreate) {
-	c.Command.SetContext(s, m)
-	content := strings.TrimSpace(m.Content)
+func (c *StableAudio3Command) SetContext(ctx commands.Command) {
+	c.Command.SetContext(ctx)
+	content := strings.TrimSpace(ctx.Message.Content)
 	parts := strings.Split(content, " ")
 	if len(parts) > 1 {
 		c.Promptable.SetPrompt(strings.Join(parts[1:], " "))
@@ -508,6 +528,8 @@ type stableAudio3RunOptions struct {
 	Length          float64
 	Seed            int64
 	Steps           int64
+	NeuronOffsets   []stableAudio3NeuronOffset
+	NeuronDeltas    bool
 
 	InitAudioPath    string
 	InpaintAudioPath string
@@ -516,24 +538,19 @@ type stableAudio3RunOptions struct {
 }
 
 func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions) error {
+	isMedium := opts.Variant == StableAudio3Medium || opts.Variant == StableAudio3MediumBase
+	if isMedium {
+		return persistentStableAudio3Worker.run(projectDir, opts)
+	}
+
 	cmdArgs := []string{
 		"run", "generate.py",
 		"--model", string(opts.Variant),
+		"--prompt", opts.Prompt,
+		"--negative_prompt", opts.NegativePrompt,
 	}
-	// The medium runner accepts repeatable --prompt/--negative_prompt and attends
-	// to all of them at once. The small runner only understands a single prompt,
-	// so fall back to the ", "-joined forms there.
-	isMedium := opts.Variant == StableAudio3Medium || opts.Variant == StableAudio3MediumBase
-	if isMedium && len(opts.PositivePrompts) > 0 {
-		for _, p := range opts.PositivePrompts {
-			cmdArgs = append(cmdArgs, "--prompt", p)
-		}
-		for _, n := range opts.NegativePrompts {
-			cmdArgs = append(cmdArgs, "--negative_prompt", n)
-		}
-	} else {
-		cmdArgs = append(cmdArgs, "--prompt", opts.Prompt, "--negative_prompt", opts.NegativePrompt)
-	}
+	// The small runner only accepts one prompt of each kind, so use the joined
+	// compatibility strings. Medium requests returned through the worker above.
 	cmdArgs = append(cmdArgs,
 		"--output", opts.OutputFile,
 		"--cfg_scale", fmt.Sprintf("%0.2f", opts.Strength),
@@ -567,7 +584,7 @@ func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions) err
 	command.Stdout = sink
 	command.Stderr = sink
 	command.Dir = projectDir
-	if err := command.Run(); err != nil {
+	if err := modelexec.Models.RunTransient(command.Run); err != nil {
 		// Dump the captured tail to the logs only — the Discord reply stays a
 		// concise "exit status N" so we don't paste tracebacks into the channel.
 		if captured := strings.TrimSpace(tail.String()); captured != "" {
@@ -627,15 +644,9 @@ func (cmd *StableAudio3Command) Apply() error {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	triggeringMessage := &discordgo.MessageReference{
-		MessageID: cmd.Message.ID,
-		ChannelID: cmd.Message.ChannelID,
-	}
-
 	parts := strings.Fields(strings.TrimSpace(cmd.Message.Content))
 	if len(parts) < 2 {
-		cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID, cmd.Usage(), triggeringMessage)
-		return nil
+		return cmd.Reply(cmd.Usage())
 	}
 	params, err := ParseStableAudio3Args(parts[1:], cmd.Size, cmd.Domain)
 	if err != nil {
@@ -646,21 +657,12 @@ func (cmd *StableAudio3Command) Apply() error {
 	timestamp := time.Now().Unix()
 	outFile := makeStableAudio3Filename(params, timestamp)
 
-	fp, err := discord.NewFilePollMessage(
-		discord.ConcreteSession{Session: cmd.Session},
-		cmd.Message.ChannelID,
-		triggeringMessage.MessageID,
-		1*time.Second,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to init progress poller: %w", err)
-	}
-
 	initMsg := fmt.Sprintf(
 		"Generating Stable Audio 3 (%s) audio for prompt: `%s`...\r\nnegative prompt: `%s`",
 		params.Variant, params.Prompt, params.NegativePrompt,
 	)
-	if err := fp.Start(initMsg); err != nil {
+	fp, err := cmd.StartProgress(initMsg)
+	if err != nil {
 		return fmt.Errorf("failed to start progress poller: %w", err)
 	}
 	defer fp.Stop()
@@ -668,37 +670,9 @@ func (cmd *StableAudio3Command) Apply() error {
 	progressFile := fp.FilePath
 
 	// Pull init audio from attachments or replied-to message, just like .saudio.
-	var initAudioPath string
-	for _, att := range cmd.Message.Attachments {
-		if isStableAudio3InitAudio(att.Filename) {
-			initAudioPath, err = downloadAndSave(att.URL)
-			if err != nil {
-				slog.Error("failed to download init audio: ", err)
-				return fmt.Errorf("failed to download audio input")
-			}
-			slog.Trace("Downloaded data into file: ", initAudioPath)
-			break
-		}
-	}
-	if initAudioPath == "" && cmd.Message.MessageReference != nil {
-		refMsg, err := cmd.Session.ChannelMessage(
-			cmd.Message.ChannelID,
-			cmd.Message.MessageReference.MessageID,
-		)
-		if err != nil {
-			slog.Warn("could not fetch referenced message: ", err)
-		} else {
-			for _, att := range refMsg.Attachments {
-				if isStableAudio3InitAudio(att.Filename) {
-					initAudioPath, err = downloadAndSave(att.URL)
-					if err != nil {
-						slog.Error("failed to download init audio: ", err)
-						return fmt.Errorf("failed to download audio input from reply")
-					}
-					break
-				}
-			}
-		}
+	initAudioPath, err := downloadStableAudio3Input(cmd.Session, cmd.Message)
+	if err != nil {
+		return err
 	}
 
 	// Medium uses a separate uv project that loads the model in fp16 (the
@@ -712,7 +686,7 @@ func (cmd *StableAudio3Command) Apply() error {
 	// --extend and --inpaint both need attached audio (their mutual-exclusion
 	// and conflict-with-length are already validated in the parser).
 	if (params.ExtendSet || params.InpaintSet) && initAudioPath == "" {
-		return cmd.replyErr(triggeringMessage, "--extend / --inpaint require an attached or replied-to audio file")
+		return errors.New("--extend / --inpaint require an attached or replied-to audio file")
 	}
 
 	maxLen := stableAudio3MaxLength(cmd.Size)
@@ -741,13 +715,6 @@ func (cmd *StableAudio3Command) Apply() error {
 			if stopErr := fp.Stop(); stopErr != nil {
 				err = fmt.Errorf("%w; during handling, another error occurred: %w", err, stopErr)
 			}
-			errorMessage, createMessageErr := discord.NewMessage(discord.ConcreteSession{Session: cmd.Session}, cmd.Message.ChannelID)
-			if createMessageErr != nil {
-				return fmt.Errorf("%w; failed to create discord error message: %w", err, createMessageErr)
-			}
-			if sendMessageErr := errorMessage.Create(err.Error()); sendMessageErr != nil {
-				return fmt.Errorf("%w; failed to send discord error message: %w", err, sendMessageErr)
-			}
 			return err
 		}
 		return nil
@@ -759,7 +726,7 @@ func (cmd *StableAudio3Command) Apply() error {
 		// outside the masked region, so output length = input length).
 		inputDuration, err := probeAudioDuration(initAudioPath)
 		if err != nil {
-			return cmd.replyErr(triggeringMessage, "failed to probe input audio duration: "+err.Error())
+			return fmt.Errorf("failed to probe input audio duration: %w", err)
 		}
 		opts := baseOpts
 		opts.Length = inputDuration
@@ -776,7 +743,7 @@ func (cmd *StableAudio3Command) Apply() error {
 		// Input preserved sample-accurate; tail generated to the new total.
 		inputDuration, err := probeAudioDuration(initAudioPath)
 		if err != nil {
-			return cmd.replyErr(triggeringMessage, "failed to probe input audio duration: "+err.Error())
+			return fmt.Errorf("failed to probe input audio duration: %w", err)
 		}
 		targetLength := inputDuration + params.ExtendLength
 		if targetLength > maxLen {
@@ -787,10 +754,10 @@ func (cmd *StableAudio3Command) Apply() error {
 			targetLength = maxLen
 		}
 		if targetLength <= inputDuration {
-			return cmd.replyErr(triggeringMessage, fmt.Sprintf(
+			return fmt.Errorf(
 				"input audio (%.1fs) already at or above %s max %.1fs; nothing to extend",
 				inputDuration, cmd.Size, maxLen,
-			))
+			)
 		}
 		opts := baseOpts
 		opts.Length = targetLength
@@ -808,7 +775,7 @@ func (cmd *StableAudio3Command) Apply() error {
 		// single audio2audio at max(--length, input_duration).
 		inputDuration, err := probeAudioDuration(initAudioPath)
 		if err != nil {
-			return cmd.replyErr(triggeringMessage, "failed to probe input audio duration: "+err.Error())
+			return fmt.Errorf("failed to probe input audio duration: %w", err)
 		}
 		effectiveLength := params.Length
 		if effectiveLength < inputDuration {
@@ -877,8 +844,6 @@ func (cmd *StableAudio3Command) Apply() error {
 		))
 		opusPath, opusName, err := transcodeFLACToOpus(uploadPath, outFile)
 		if err != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+err.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", err)
 		}
 		uploadPath, uploadName = opusPath, opusName
@@ -887,23 +852,16 @@ func (cmd *StableAudio3Command) Apply() error {
 	// Attempt the upload. The tier-based limit above is only a guess (DMs and
 	// edge cases can be stricter), so if Discord rejects the FLAC with 413
 	// Payload Too Large, transcode to Opus and retry once.
-	err = sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, uploadPath, uploadName)
+	err = cmd.ReplyFile(uploadPath, uploadName)
 	if err != nil && isPayloadTooLarge(err) && strings.HasSuffix(uploadPath, ".flac") {
 		slog.Info("Discord returned 413 for FLAC upload; transcoding to Opus 128k and retrying")
 		opusPath, opusName, terr := transcodeFLACToOpus(uploadPath, outFile)
 		if terr != nil {
-			cmd.Session.ChannelMessageSendReply(cmd.Message.ChannelID,
-				"Failed to transcode oversized FLAC to Opus: "+terr.Error(), triggeringMessage)
 			return fmt.Errorf("ffmpeg transcode failed: %w", terr)
 		}
-		err = sendFileReply(cmd.Session, cmd.Message.ChannelID, triggeringMessage, opusPath, opusName)
+		err = cmd.ReplyFile(opusPath, opusName)
 	}
-	if err != nil {
-		cmd.Session.ChannelMessageSend(cmd.Message.ChannelID, "Failed to send file: "+err.Error())
-		return err
-	}
-
-	return nil
+	return err
 }
 
 // transcodeFLACToOpus encodes the FLAC at flacPath to Opus 128 kbps stereo
@@ -919,20 +877,6 @@ func transcodeFLACToOpus(flacPath, outFile string) (opusPath, opusName string, e
 		return "", "", err
 	}
 	return opusPath, opusName, nil
-}
-
-// sendFileReply uploads the file at path as a reply, closing it before return.
-func sendFileReply(session *discordgo.Session, channelID string, ref *discordgo.MessageReference, path, name string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	_, err = session.ChannelMessageSendComplex(channelID, &discordgo.MessageSend{
-		Files:     []*discordgo.File{{Name: name, Reader: file}},
-		Reference: ref,
-	})
-	return err
 }
 
 // isPayloadTooLarge reports whether err is a Discord REST error with HTTP 413.

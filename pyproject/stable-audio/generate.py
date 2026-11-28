@@ -5,18 +5,17 @@ Generate audio using Stability AI's Stable Audio Open 1.0 model.
 Usage (after creating a Conda env at ./.conda-env):
   conda run --prefix ./.conda-env python stable-audio/generate.py \
       --prompt "128 BPM tech house drum loop" --output output.wav
+
+  uv run generate.py --worker  # Keep Open 1.0 loaded for JSON requests.
 """
-import atexit
 import os
-import shutil
 import sys
-import tempfile
-from functools import reduce
 import tomllib
+import traceback
+from contextlib import contextmanager, redirect_stdout
 from typing import TextIO
 
 import numpy as np
-from stable_audio_tools import get_pretrained_model
 
 # Reduce fragmentation in PyTorch allocator
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
@@ -39,10 +38,9 @@ from stable_audio_tools.inference.generation import (
     generate_diffusion_cond,
     generate_diffusion_cond_inpaint,
 )
-from stable_audio_tools.inference.utils import prepare_audio
-
 STABLE_AUDIO_OPEN_1_0_PATH = "models/stable-audio-open-1.0"
 STABLE_AUDIO_OPEN_SMALL_PATH = "models/stable-audio-open-small"
+WORKER_RESPONSE_PREFIX = "__SLUGBOT_SAO_RESPONSE__"
 
 # Omit prompt, negprompt, and cfg_scale as these are no longer generic
 default_cfg = {
@@ -177,79 +175,79 @@ def infer_inpaint(
     return output
 
 
-def shared_model_invocation(args, inv_type) -> None:
-    project_dir = get_project_dir()
+@contextmanager
+def request_progress(path):
+    if path is None:
+        yield
+        return
 
-    # Switch between models
-    if args["small"]:
-        config_path = (project_dir / STABLE_AUDIO_OPEN_SMALL_PATH) / "model_config.json"
-        ckpt_path = (project_dir / STABLE_AUDIO_OPEN_SMALL_PATH) / "model.ckpt"
-        # manually override sampler, since SAO Small only supports pingpong sampler
-        args["sampler"] = "pingpong"
-        args["cfg_scale"] = args.get("cfg_scale", 6.0)
-    else:
-        config_path = (project_dir / STABLE_AUDIO_OPEN_1_0_PATH) / "model_config.json"
-        ckpt_path = (project_dir / STABLE_AUDIO_OPEN_1_0_PATH) / "model.ckpt"
+    try:
+        open(path, "w").close()
+    except OSError:
+        pass
 
-    # If a progress file was indicated, create it to track progress, then delete it on cleanup
-    if args["progress_file"] is not None:
+    previous = sys.stderr
+    sys.stderr = ProgressWriter(previous, path)
+    try:
+        yield
+    finally:
+        sys.stderr = previous
         try:
-            open(args["progress_file"], "w").close()
-        except Exception:
+            os.remove(path)
+        except OSError:
             pass
 
-        def _cleanup():
-            try:
-                os.remove(args["progress_file"])
-            except OSError:
-                pass
 
-        atexit.register(_cleanup)
-        sys.stderr = ProgressWriter(sys.stderr, args["progress_file"])
+def load_model(small):
+    project_dir = get_project_dir()
+    model_dir = project_dir / (STABLE_AUDIO_OPEN_SMALL_PATH if small else STABLE_AUDIO_OPEN_1_0_PATH)
+    config_path = model_dir / "model_config.json"
+    ckpt_path = model_dir / "model.ckpt"
 
-    # Select device
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
     print(f"Using device: {device}", flush=True)
 
-    # Parse the seed if it's present
-    seed = args["seed"]
-    if seed < -1:
-        raise ValueError("Seed must be >= -1")
-    if seed == -1:
-        # The geniuses at stable-audio didn't realize that 2^32-1 is out of bounds for a signed integer
-        seed = np.random.randint(0, 2**31 - 1)
-    print(f"Using seed: {seed}")
-
-    # Load model configuration
     print(f"Loading model config from {config_path}", flush=True)
     with open(config_path) as f:
         model_config = json.load(f)
 
-    if args["length"] != default_cfg["length"]:
-        model_config["sample_size"] = model_config["sample_rate"] * args["length"]
-
-    # Instantiate model
     print("Creating model from config...", flush=True)
-    print(f"Model config's sample_size is {model_config['sample_size']}")
     model = create_model_from_config(model_config)
 
-    # Load weights from local checkpoint
     print(f"Loading checkpoint from {ckpt_path}", flush=True)
-    state_dict = load_ckpt_state_dict(str(ckpt_path))
-    copy_state_dict(model, state_dict)
+    copy_state_dict(model, load_ckpt_state_dict(str(ckpt_path)))
 
-    # Move model to device, set precision, and disable gradients
-    model = model.to(device)
-    if device.type == "cuda":
-        model = model.half()
+    dtype = torch.float16 if device.type == "cuda" else None
+    model = model.to(device=device, dtype=dtype)
     model.eval()
     for p in model.parameters():
         p.requires_grad = False
+    return model, model_config, device
 
-    target_sample_rate = int(model_config.get("sample_rate"))
-    sample_size = int(model_config.get("sample_size"))
 
+def shared_model_invocation(args, inv_type, loaded_model=None) -> None:
+    if args["small"]:
+        args["sampler"] = "pingpong"
+        args["cfg_scale"] = args.get("cfg_scale", 6.0)
+
+    with request_progress(args["progress_file"]):
+        generate_audio(args, inv_type, loaded_model)
+
+
+def generate_audio(args, inv_type, loaded_model):
+    seed = args["seed"]
+    if seed < -1:
+        raise ValueError("Seed must be >= -1")
+    if seed == -1:
+        seed = np.random.randint(0, 2**31 - 1)
+    print(f"Using seed: {seed}")
+
+    if loaded_model is None:
+        loaded_model = load_model(args["small"])
+    model, model_config, device = loaded_model
+    target_sample_rate = int(model_config["sample_rate"])
     n_samples = args["length"] * target_sample_rate
+    sample_size = int(model_config["sample_size"] if args["length"] == default_cfg["length"] else n_samples)
 
     audio2audio_conditioning = None
     if args["init_audio"] is not None:
@@ -434,9 +432,7 @@ def shared_model_invocation(args, inv_type) -> None:
     trim_audio_inplace(args["output"], args["length"])
 
 
-def simple_prompt() -> None:
-    # Some logic here describes how the args struct is created;
-    # Either we had a .saudio invocation or a ```toml invocation
+def simple_prompt_parser():
     parser = argparse.ArgumentParser(description="Generate audio with Stable Audio Open 1.0")
     # Move defaults into the default dict
     parser.add_argument("--prompt", required=True, help="Text prompt for audio generation")
@@ -454,7 +450,11 @@ def simple_prompt() -> None:
     parser.add_argument(
         "--small", action="store_true", help="If set, uses the small version of Stable Audio Open"
     )
-    args = parser.parse_args().__dict__
+    return parser
+
+
+def simple_prompt_args(parser, argv=None):
+    args = vars(parser.parse_args(argv))
     args = {
         **default_cfg,
         **{k: v for k, v1 in args.items() if (v := v1) is not None},
@@ -463,10 +463,39 @@ def simple_prompt() -> None:
     if args["init_audio"] is not None and args["cfg_scale"] == parser.get_default("cfg_scale"):
         args["cfg_scale"] = 150.0
 
-    # args["cfg_scale"] = args["strength"]
-    # args["cfg_scale"] = args["strength"] if args["init_audio"] is None else 150.0
+    return args
 
+
+def simple_prompt() -> None:
+    args = simple_prompt_args(simple_prompt_parser())
     shared_model_invocation(args, InvocationType.SPROMPT)
+
+
+def serve_worker() -> None:
+    parser = simple_prompt_parser()
+    protocol_out = sys.stdout
+    loaded_model = None
+    for line in sys.stdin:
+        try:
+            with redirect_stdout(sys.stderr):
+                argv = json.loads(line)
+                if not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv):
+                    raise ValueError("worker request must be a JSON array of arguments")
+                args = simple_prompt_args(parser, argv)
+                if args["small"]:
+                    raise ValueError("resident worker supports Stable Audio Open 1.0 only")
+                if loaded_model is None:
+                    loaded_model = load_model(small=False)
+                shared_model_invocation(args, InvocationType.SPROMPT, loaded_model)
+                if loaded_model[2].type == "cuda":
+                    torch.cuda.empty_cache()
+            response = {"ok": True}
+        except (Exception, SystemExit) as exc:
+            traceback.print_exc(file=sys.stderr)
+            response = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        print(WORKER_RESPONSE_PREFIX + json.dumps(response), file=protocol_out, flush=True)
+        if not response["ok"]:
+            return
 
 
 def toml_prompt() -> None:
@@ -515,8 +544,9 @@ def toml_prompt() -> None:
 
 
 def main() -> None:
-    # if there's something on stdin, assume it's a TOML prompt
-    if "--toml" in sys.argv:
+    if sys.argv[1:] == ["--worker"]:
+        serve_worker()
+    elif "--toml" in sys.argv:
         print("Using !!!TOML PROMPT!!! !!!EXPERIMENTAL!!!")
         toml_prompt()
     else:

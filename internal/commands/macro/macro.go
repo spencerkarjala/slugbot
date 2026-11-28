@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/bwmarrin/discordgo"
-
 	"slugbot/internal/commands"
 	"slugbot/internal/users"
 )
@@ -55,12 +53,12 @@ func (c *Command) Apply() error {
 	authorID := c.Message.Author.ID
 	parts := strings.Fields(strings.TrimSpace(c.Message.Content))
 	if len(parts) < 2 {
-		return c.reply(Usage)
+		return c.Reply(Usage)
 	}
 
 	switch parts[1] {
 	case "help", "--help", "-h":
-		return c.reply(Usage)
+		return c.Reply(Usage)
 	case "set":
 		return c.handleSet(authorID, parts)
 	case "rm", "remove", "delete":
@@ -72,37 +70,37 @@ func (c *Command) Apply() error {
 	case "steal":
 		return c.handleSteal(authorID)
 	default:
-		return c.reply(Usage)
+		return c.Reply(Usage)
 	}
 }
 
 func (c *Command) handleSet(authorID string, parts []string) error {
 	if len(parts) < 4 {
-		return c.reply(Usage)
+		return c.Reply(Usage)
 	}
 	tag := parts[2]
 	value := strings.Join(parts[3:], " ")
 	if err := c.Store.SetMacro(authorID, tag, value); err != nil {
-		return c.reply(err.Error())
+		return c.Reply(err.Error())
 	}
-	return c.reply(fmt.Sprintf("Set `!%s` → `%s`", tag, value))
+	return c.Reply(fmt.Sprintf("Set `!%s` → `%s`", tag, value))
 }
 
 func (c *Command) handleRm(authorID string, parts []string) error {
 	if len(parts) != 3 {
-		return c.reply(Usage)
+		return c.Reply(Usage)
 	}
 	tag := parts[2]
 	if err := c.Store.RemoveMacro(authorID, tag); err != nil {
-		return c.reply(err.Error())
+		return c.Reply(err.Error())
 	}
-	return c.reply(fmt.Sprintf("Removed `!%s`", tag))
+	return c.Reply(fmt.Sprintf("Removed `!%s`", tag))
 }
 
 func (c *Command) handleList(authorID string) error {
 	tags := c.Store.SortedMacroTags(authorID)
 	if len(tags) == 0 {
-		return c.reply("(no macros)")
+		return c.Reply("(no macros)")
 	}
 	macros := c.Store.Macros(authorID)
 	var b strings.Builder
@@ -111,20 +109,20 @@ func (c *Command) handleList(authorID string) error {
 		fmt.Fprintf(&b, "!%-16s  %s\n", t, macros[t])
 	}
 	b.WriteString("```")
-	return c.reply(b.String())
+	return c.Reply(b.String())
 }
 
 func (c *Command) handleSteal(authorID string) error {
 	if len(c.Message.Mentions) == 0 {
-		return c.reply(Usage)
+		return c.Reply(Usage)
 	}
 	target := c.Message.Mentions[0]
 	added, skipped, err := c.Store.CopyMacrosFrom(authorID, target.ID)
 	if err != nil {
-		return c.reply(err.Error())
+		return c.Reply(err.Error())
 	}
 	if len(added) == 0 && len(skipped) == 0 {
-		return c.reply(fmt.Sprintf("%s has no macros", target.Username))
+		return c.Reply(fmt.Sprintf("%s has no macros", target.Username))
 	}
 	var b strings.Builder
 	if len(added) > 0 {
@@ -133,30 +131,21 @@ func (c *Command) handleSteal(authorID string) error {
 	if len(skipped) > 0 {
 		fmt.Fprintf(&b, "Skipped %d (already had): %s", len(skipped), strings.Join(skipped, ", "))
 	}
-	return c.reply(strings.TrimSpace(b.String()))
+	return c.Reply(strings.TrimSpace(b.String()))
 }
 
 func (c *Command) handleShow(authorID string, parts []string) error {
 	if len(parts) != 3 {
-		return c.reply(Usage)
+		return c.Reply(Usage)
 	}
 	tag := parts[2]
 	if err := users.ValidateMacroTag(tag); err != nil {
-		return c.reply(err.Error())
+		return c.Reply(err.Error())
 	}
 	macros := c.Store.Macros(authorID)
 	body, ok := macros[tag]
 	if !ok {
-		return c.reply(fmt.Sprintf("No macro `!%s`", tag))
+		return c.Reply(fmt.Sprintf("No macro `!%s`", tag))
 	}
-	return c.reply(fmt.Sprintf("`!%s` → `%s`", tag, body))
-}
-
-func (c *Command) reply(msg string) error {
-	ref := &discordgo.MessageReference{
-		MessageID: c.Message.ID,
-		ChannelID: c.Message.ChannelID,
-	}
-	_, err := c.Session.ChannelMessageSendReply(c.Message.ChannelID, msg, ref)
-	return err
+	return c.Reply(fmt.Sprintf("`!%s` → `%s`", tag, body))
 }
