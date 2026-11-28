@@ -47,7 +47,13 @@ func TestCommandListReply(t *testing.T) {
 		require.NotContains(t, groups[0], "`.")
 		require.True(t, strings.HasPrefix(groups[1], "**Standalone**\n"))
 		require.Contains(t, groups[1], "`.simagine`")
-		require.Contains(t, groups[1], "`.sa3m`")
+		for _, name := range []string{".saudio", ".saudio3", ".saudio3mod", ".saudio3test"} {
+			require.Equal(t, 1, strings.Count(groups[1], "`"+name+"`"), name)
+		}
+		for _, alias := range []string{".sa3", ".sa3fx", ".sa3m", ".saudio3fx", ".saudio3m", ".saudiosm"} {
+			require.NotContains(t, reply.Content, "`"+alias+"`")
+			require.True(t, isCommand(alias), alias)
+		}
 		require.Equal(t, "**Code blocks**\n`saudio` `toml`", groups[2])
 	}
 }

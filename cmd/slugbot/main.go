@@ -107,8 +107,7 @@ func UpdateQueueViewCallback(view *exec.TaskQueueView) {
 
 func getCommandList() string {
 	sim := []string{"help"}
-	standalone := []string{".saudiosm"}
-	var blocks []string
+	var standalone, blocks []string
 	for name := range commandHandlers {
 		switch {
 		case strings.HasPrefix(name, "."):
@@ -117,11 +116,6 @@ func getCommandList() string {
 			blocks = append(blocks, strings.TrimPrefix(name, "```"))
 		default:
 			sim = append(sim, name)
-		}
-	}
-	for name := range audio.StableAudio3Prefixes {
-		if _, registered := commandHandlers[name]; !registered {
-			standalone = append(standalone, name)
 		}
 	}
 	group := func(label string, names []string) string {
