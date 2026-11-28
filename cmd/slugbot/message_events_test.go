@@ -59,6 +59,26 @@ func TestCommandListReply(t *testing.T) {
 	}
 }
 
+func TestFrametimeHelpWithoutMedia(t *testing.T) {
+	session, err := discordgo.New("Bot test")
+	require.NoError(t, err)
+	var replies []string
+	session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, http.MethodPost, req.Method)
+		var reply discordgo.Message
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&reply))
+		replies = append(replies, reply.Content)
+		return discordResponse(`{"id":"reply"}`), nil
+	})
+	for _, args := range []string{"-help", "--help", "50 -help"} {
+		msg := &discordgo.Message{ID: "1", ChannelID: "2", Author: &discordgo.User{ID: "3"}, Content: ".sim frametime " + args}
+		require.NoError(t, dispatchCommand(commands.Command{Session: session, Message: &discordgo.MessageCreate{Message: msg}}))
+	}
+	usage := commandHandlers["frametime"]().Usage()
+	require.Contains(t, usage, "milliseconds")
+	require.Equal(t, []string{usage, usage, usage}, replies)
+}
+
 func checkEditingStatus(t *testing.T, req *http.Request) {
 	t.Helper()
 	assert.Equal(t, http.MethodPatch, req.Method)
