@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"slugbot/internal/commands"
 	"slugbot/internal/media"
@@ -62,15 +61,6 @@ func (cmd *FrametimeCommand) Apply() error {
 	}
 
 	return applyVisual(&cmd.Command, "change frame timing", func(f *media.VideoFile) (*media.FrameData, error) {
-		data, err := f.GetData()
-		if err != nil {
-			return nil, err
-		}
-		edited := *data
-		edited.Durations = make([]time.Duration, len(data.Durations))
-		for i := range edited.Durations {
-			edited.Durations[i] = time.Duration(ms) * time.Millisecond
-		}
-		return &edited, nil
+		return nil, f.SetFrameTime(ms)
 	}, media.KindGif, media.KindVideo)
 }

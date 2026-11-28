@@ -203,33 +203,3 @@ func (v *VideoFile) Encode(data FrameData) error {
 	}
 	return nil
 }
-
-// Use full RGBA frames and millisecond delays. ImageMagick's animation writer
-// handles transparent frame replacement and WebP's loop metadata.
-func encodeWebP(data FrameData, output string) error {
-	var script strings.Builder
-	var elapsed time.Duration
-	for i, duration := range data.Durations {
-		start := elapsed.Round(time.Millisecond)
-		elapsed += duration
-		delay := (elapsed.Round(time.Millisecond) - start).Milliseconds()
-		fmt.Fprintf(&script, "-delay %dx1000 frame-%08d.pam\n", delay, i)
-	}
-	fmt.Fprintf(&script, "-loop %d -quality 80 -write webp:-\n", data.Loops)
-	file, err := os.Create(output)
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command("magick", "-script", "-")
-	cmd.Dir = data.Dir
-	cmd.Stdin = strings.NewReader(script.String())
-	cmd.Stdout = file
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	err = cmd.Run()
-	closeErr := file.Close()
-	if err != nil {
-		return fmt.Errorf("encode animated WebP: %w: %s", err, stderr.String())
-	}
-	return closeErr
-}

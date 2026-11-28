@@ -4,9 +4,12 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         age \
         bash \
+        build-essential \
         ca-certificates \
         curl \
         git \
+        libwebp-dev \
+        pkg-config \
         sudo \
         xz-utils \
     && rm -rf /var/lib/apt/lists/*

@@ -53,7 +53,7 @@ func runMagick(f *media.VideoFile, env []string, transform ...string) (*media.Fr
 	args = append(args, transform...)
 	args = append(args, "+repage")
 	if frames != nil {
-		args = append(args, "-depth", "8", "-scene", "0", "+adjoin")
+		args = append(args, "-type", "TrueColorAlpha", "-depth", "8", "-scene", "0", "+adjoin")
 	}
 	cmd := exec.Command("magick", append(args, output)...)
 	cmd.Env = append(cmd.Environ(), env...)
