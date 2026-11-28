@@ -13,6 +13,16 @@ import (
 )
 
 func applyVisual(cmd *commands.Command, operation string, transform func(*media.VideoFile) (*media.FrameData, error), kinds ...media.Kind) error {
+	return replyWithVisual(cmd, operation, func(file *media.VideoFile) (string, error) {
+		frames, err := transform(file)
+		if err != nil || frames == nil {
+			return "", err
+		}
+		return "", file.Encode(*frames)
+	}, kinds...)
+}
+
+func replyWithVisual(cmd *commands.Command, operation string, edit func(*media.VideoFile) (string, error), kinds ...media.Kind) error {
 	if len(kinds) == 0 {
 		kinds = []media.Kind{media.KindImage, media.KindGif, media.KindVideo}
 	}
@@ -21,16 +31,11 @@ func applyVisual(cmd *commands.Command, operation string, transform func(*media.
 		return err
 	}
 	defer cleanup()
-	frames, err := transform(file)
+	caption, err := edit(file)
 	if err != nil {
 		return fmt.Errorf("failed to %s media: %w", operation, err)
 	}
-	if frames != nil {
-		if err := file.Encode(*frames); err != nil {
-			return err
-		}
-	}
-	return helpers.UploadImage(cmd, file.Output)
+	return helpers.UploadImage(cmd, file.Output, caption)
 }
 
 func runMagick(f *media.VideoFile, env []string, transform ...string) (*media.FrameData, error) {

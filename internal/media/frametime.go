@@ -10,32 +10,32 @@ import (
 
 const maxWebPFrameMS = 1<<24 - 1
 
-// SetFrameTime writes the retimed attachment in the original Discord presentation.
-func (v *VideoFile) SetFrameTime(ms int) error {
+// SetFrameTime writes the retimed attachment and returns the applied delay in milliseconds.
+func (v *VideoFile) SetFrameTime(ms int) (int, error) {
 	if ms <= 0 || int64(ms) > math.MaxInt64/int64(time.Millisecond) {
-		return fmt.Errorf("invalid frame duration %d ms", ms)
+		return 0, fmt.Errorf("invalid frame duration %d ms", ms)
 	}
 	if v.Kind == KindGif {
 		if ms > maxWebPFrameMS {
-			return fmt.Errorf("WebP frames support at most %d ms", maxWebPFrameMS)
+			return 0, fmt.Errorf("WebP frames support at most %d ms", maxWebPFrameMS)
 		}
 		// Chromium displays animated-image delays of 10 ms or less as 100 ms.
 		ms = max(ms, 11)
 		if v.nativeAnimation == "webp" {
-			return retimeWebP(v.Path, v.Output, ms)
+			return ms, retimeWebP(v.Path, v.Output, ms)
 		}
 	}
 
 	data, err := v.GetData()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	edited := *data
 	edited.Durations = make([]time.Duration, len(data.Durations))
 	for i := range edited.Durations {
 		edited.Durations[i] = time.Duration(ms) * time.Millisecond
 	}
-	return v.Encode(edited)
+	return ms, v.Encode(edited)
 }
 
 // Each ANMF chunk stores a 24-bit little-endian delay after its canvas rectangle.

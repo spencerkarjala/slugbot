@@ -89,12 +89,16 @@ func (c *Command) Reply(content string) error {
 }
 
 func (c *Command) ReplyFile(path, name string) error {
+	return c.ReplyFileWithContent("", path, name)
+}
+
+func (c *Command) ReplyFileWithContent(content, path, name string) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	return c.ReplyAttachment("", name, f)
+	return c.ReplyAttachment(content, name, f)
 }
 
 func (c *Command) ReplyAttachment(content, name string, reader io.ReadSeeker) error {

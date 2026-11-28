@@ -272,6 +272,6 @@ func GetImageReference(session *discordgo.Session, message *discordgo.MessageCre
 	return "", fmt.Errorf("couldn't any images in recent chat history")
 }
 
-func UploadImage(cmd *commands.Command, filename string) error {
-	return cmd.ReplyFile(filename, "processed"+filepath.Ext(filename))
+func UploadImage(cmd *commands.Command, filename, caption string) error {
+	return cmd.ReplyFileWithContent(caption, filename, "processed"+filepath.Ext(filename))
 }

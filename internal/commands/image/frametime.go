@@ -60,7 +60,11 @@ func (cmd *FrametimeCommand) Apply() error {
 		return cmd.Reply(cmd.Usage())
 	}
 
-	return applyVisual(&cmd.Command, "change frame timing", func(f *media.VideoFile) (*media.FrameData, error) {
-		return nil, f.SetFrameTime(ms)
+	return replyWithVisual(&cmd.Command, "change frame timing", func(f *media.VideoFile) (string, error) {
+		applied, err := f.SetFrameTime(ms)
+		if err != nil || applied == ms {
+			return "", err
+		}
+		return fmt.Sprintf("chromium has a min frametime of %d ms, so %d was changed to %d. otherwise, discord will render it as 100ms", applied, ms, applied), nil
 	}, media.KindGif, media.KindVideo)
 }

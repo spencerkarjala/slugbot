@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/gif"
@@ -96,6 +97,12 @@ func TestResizeTransparentAnimation(t *testing.T) {
 // Run the normal Discord dispatch and upload with in-memory HTTP transports.
 func runImageCommand(t *testing.T, command, filename, outputName string, input []byte) []byte {
 	t.Helper()
+	data, _ := runImageCommandReply(t, command, filename, outputName, input)
+	return data
+}
+
+func runImageCommandReply(t *testing.T, command, filename, outputName string, input []byte) ([]byte, string) {
+	t.Helper()
 	require.True(t, isCommand(command))
 	url := "https://example.test/" + filename
 	oldClient := http.DefaultClient
@@ -107,10 +114,12 @@ func runImageCommand(t *testing.T, command, filename, outputName string, input [
 	session, err := discordgo.New("Bot test")
 	require.NoError(t, err)
 	var uploaded []byte
+	var reply discordgo.MessageSend
 	session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		file, header, err := req.FormFile("files[0]")
 		require.NoError(t, err)
 		defer file.Close()
+		require.NoError(t, json.Unmarshal([]byte(req.FormValue("payload_json")), &reply))
 		require.Equal(t, outputName, header.Filename)
 		uploaded, err = io.ReadAll(file)
 		require.NoError(t, err)
@@ -121,5 +130,5 @@ func runImageCommand(t *testing.T, command, filename, outputName string, input [
 	}
 	require.NoError(t, dispatchCommand(commands.Command{Session: session, Message: &discordgo.MessageCreate{Message: msg}}))
 	require.NotEmpty(t, uploaded)
-	return uploaded
+	return uploaded, reply.Content
 }
