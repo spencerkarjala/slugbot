@@ -17,6 +17,10 @@ func Find(
 	reqs []Request,
 	historyLimit int,
 ) ([][]Candidate, error) {
+	return find(session, msg, reqs, historyLimit, false)
+}
+
+func find(session *discordgo.Session, msg *discordgo.MessageCreate, reqs []Request, historyLimit int, bindReply bool) ([][]Candidate, error) {
 	if msg == nil || msg.Message == nil {
 		return nil, fmt.Errorf("nil message")
 	}
@@ -57,7 +61,8 @@ func Find(
 		return done(remaining)
 	}
 
-	if consume(walkMessage(msg.Message)) {
+	replyOnly := bindReply && msg.MessageReference != nil
+	if !replyOnly && consume(walkMessage(msg.Message)) {
 		return results, nil
 	}
 
@@ -75,7 +80,7 @@ func Find(
 		}
 	}
 
-	if historyLimit > 0 {
+	if !replyOnly && historyLimit > 0 {
 		msgs, err := session.ChannelMessages(msg.ChannelID, historyLimit, msg.ID, "", "")
 		if err == nil {
 			for _, m := range msgs {
@@ -90,6 +95,17 @@ func Find(
 	}
 
 	return results, fmt.Errorf("could not satisfy media request: %s", missingSummary(reqs, remaining))
+}
+
+// FindImageEditInput keeps an explicit edit reply bound to the referenced
+// message. Standalone edits use an attachment or the most recent visual input.
+func FindImageEditInput(session *discordgo.Session, msg *discordgo.MessageCreate) (*VideoFile, func(), error) {
+	req := Request{Count: 1, Kinds: []Kind{KindImage, KindGif}}
+	found, err := find(session, msg, []Request{req}, DefaultHistoryLimit, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	return OpenVideoFile(found[0][0])
 }
 
 // FindVideoFile applies format restrictions after opening ambiguous image formats.

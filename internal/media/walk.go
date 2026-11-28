@@ -54,12 +54,16 @@ func candidatesFromEmbed(embed *discordgo.MessageEmbed) []Candidate {
 		return nil
 	}
 	var out []Candidate
-	add := func(u string) {
+	add := func(u string, fallback Kind) {
 		if u == "" {
 			return
 		}
+		kind := Classify(u, "", "")
+		if kind == KindUnknown {
+			kind = fallback
+		}
 		out = append(out, Candidate{
-			Kind:   Classify(u, "", ""),
+			Kind:   kind,
 			URL:    u,
 			Source: SourceEmbed,
 		})
@@ -76,21 +80,21 @@ func candidatesFromEmbed(embed *discordgo.MessageEmbed) []Candidate {
 			video = embed.URL
 		}
 		if embed.Image != nil && Classify(embed.Image.URL, "", "") == KindGif {
-			add(embed.Image.URL)
+			add(embed.Image.URL, KindGif)
 		} else if Classify(embed.URL, "", "") == KindGif {
-			add(embed.URL)
+			add(embed.URL, KindGif)
 		} else if video != "" {
 			out = append(out, Candidate{Kind: KindGif, URL: video, Source: SourceEmbed,
 				videoBackedGIF: Classify(video, "", "") != KindGif})
 		}
 		// Keep the original video representation available to video-only requests.
 		if Classify(video, "", "") == KindVideo {
-			add(video)
+			add(video, KindVideo)
 		}
 		if len(out) == 0 && embed.Thumbnail != nil {
 			for _, u := range []string{embed.Thumbnail.URL, embed.Thumbnail.ProxyURL} {
 				if Classify(u, "", "") == KindGif {
-					add(u)
+					add(u, KindGif)
 					break
 				}
 			}
@@ -98,16 +102,20 @@ func candidatesFromEmbed(embed *discordgo.MessageEmbed) []Candidate {
 		return out
 	}
 	if embed.Image != nil {
-		add(embed.Image.URL)
+		add(embed.Image.URL, KindImage)
 	}
 	if embed.Video != nil {
-		add(embed.Video.URL)
+		add(embed.Video.URL, KindVideo)
+	}
+	fallback := KindUnknown
+	if embed.Type == discordgo.EmbedTypeImage {
+		fallback = KindImage
 	}
 	if embed.Thumbnail != nil {
-		add(embed.Thumbnail.ProxyURL)
-		add(embed.Thumbnail.URL)
+		add(embed.Thumbnail.ProxyURL, fallback)
+		add(embed.Thumbnail.URL, fallback)
 	}
-	add(embed.URL)
+	add(embed.URL, fallback)
 	return out
 }
 

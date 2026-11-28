@@ -152,6 +152,15 @@ var frameEdit sync.Mutex
 // EditRGBA decodes, transforms and encodes in presentation order, sharing a
 // single decoded-frame memory budget across concurrent requests.
 func (v *VideoFile) EditRGBA(transform func(*RGBAFrames) error) error {
+	return v.withRGBAFrames(func(data *FrameData) error {
+		if err := transform(data.Frames); err != nil {
+			return err
+		}
+		return v.Encode(*data)
+	})
+}
+
+func (v *VideoFile) withRGBAFrames(edit func(*FrameData) error) error {
 	frameEdit.Lock()
 	defer frameEdit.Unlock()
 	data, err := v.decodeRGBA()
@@ -159,8 +168,5 @@ func (v *VideoFile) EditRGBA(transform func(*RGBAFrames) error) error {
 		return err
 	}
 	defer data.Frames.Close()
-	if err = transform(data.Frames); err != nil {
-		return err
-	}
-	return v.Encode(*data)
+	return edit(data)
 }

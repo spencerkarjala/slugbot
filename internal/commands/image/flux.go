@@ -12,8 +12,8 @@ import (
 
 	"slugbot/internal/commands"
 	"slugbot/internal/commands/traits"
-	"slugbot/internal/helpers"
 	"slugbot/internal/io/slog"
+	"slugbot/internal/media"
 )
 
 // FluxParams holds parsed arguments for Flux image generation
@@ -188,7 +188,7 @@ func fluxUsage(model FluxModel, edit bool) string {
 	}
 	result := fmt.Sprintf("Usage: `%s [flags] <prompt>`\nUses %s.\n", command, modelName)
 	if edit {
-		result += "Reply to an image or attach one.\n"
+		result += "Reply to an image or GIF, or attach one.\n"
 		if model == FluxKlein {
 			result += "Uses reference-image editing.\n"
 		}
@@ -348,22 +348,11 @@ func (c *FluxEditCommand) Apply() error {
 		return err
 	}
 
-	// Get input image using the helper function
-	imageURL, err := helpers.GetImageReference(c.Session, c.Message)
+	input, cleanup, err := media.FindImageEditInput(c.Session, c.Message)
 	if err != nil {
-		return fmt.Errorf("reply to a message with an image or attach one: %w", err)
+		return fmt.Errorf("reply to an image or GIF, or attach one: %w", err)
 	}
-
-	slog.Info("Found image URL: ", imageURL)
-
-	// Download the image to a temp file
-	initImagePath, err := helpers.DownloadImage(imageURL)
-	if err != nil {
-		return fmt.Errorf("failed to download input image: %w", err)
-	}
-	defer os.Remove(initImagePath)
-
-	slog.Info("Downloaded input image to: ", initImagePath)
+	defer cleanup()
 
 	timestamp := time.Now().UnixNano()
 	outFile := makeFluxFilename(params, timestamp)
@@ -375,9 +364,26 @@ func (c *FluxEditCommand) Apply() error {
 	}
 	defer fp.Stop()
 
-	progressFile := fp.FilePath
+	if input.Kind == media.KindGif {
+		if fp.FilePath != "" {
+			defer os.Remove(fp.FilePath)
+		}
+		var lastUpdate time.Time
+		progress := func(frame, total int) {
+			if frame == total || time.Since(lastUpdate) >= 3*time.Second {
+				if err := fp.Update(fmt.Sprintf("Editing frame %d/%d", frame, total)); err != nil {
+					slog.Warn("Could not update GIF edit progress: ", err)
+				}
+				lastUpdate = time.Now()
+			}
+		}
+		if err := persistentFluxWorker.editAnimation(input, params, progress); err != nil {
+			return fmt.Errorf("error during GIF editing: %w", err)
+		}
+		return c.ReplyFile(input.Output, strings.TrimSuffix(outFile, ".png")+".webp")
+	}
 
-	request := newFluxWorkerRequest(params, outFile, progressFile, initImagePath)
+	request := newFluxWorkerRequest(params, outFile, fp.FilePath, input.Path)
 	if err := persistentFluxWorker.run(request); err != nil {
 		err = fmt.Errorf("error during image editing: %w", err)
 		slog.Error(err.Error())

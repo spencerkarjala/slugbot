@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
 
 	modelexec "slugbot/internal/exec"
+	"slugbot/internal/media"
 )
 
 const fluxWorkerResponsePrefix = "__SLUGBOT_FLUX_RESPONSE__"
@@ -127,13 +129,30 @@ func (w *fluxWorker) failLocked(err error) error {
 }
 
 func (w *fluxWorker) run(request fluxWorkerRequest) error {
-	if request.Model != FluxSchnell && request.Model != FluxKlein {
-		return fmt.Errorf("unknown FLUX model: %d", request.Model)
-	}
 	return modelexec.Models.RunResident(w, func() error { return w.runRequest(request) })
 }
 
+func (w *fluxWorker) editAnimation(file *media.VideoFile, params *FluxParams, progress func(int, int)) error {
+	seed := params.Seed
+	if seed < 0 {
+		seed = int64(rand.Int32())
+	}
+	// Keep one model resident across the clip. Each request completes before
+	// the next frame is staged, so the GPU only sees ordinary still edits.
+	return modelexec.Models.RunResident(w, func() error {
+		return file.EditRGBFrames(func(input, output string, frame, total int) error {
+			progress(frame, total)
+			request := newFluxWorkerRequest(params, output, "", input)
+			request.Seed = seed
+			return w.runRequest(request)
+		})
+	})
+}
+
 func (w *fluxWorker) runRequest(request fluxWorkerRequest) error {
+	if request.Model != FluxSchnell && request.Model != FluxKlein {
+		return fmt.Errorf("unknown FLUX model: %d", request.Model)
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	// Hold the same lock through generation, teardown, and startup. Wait for

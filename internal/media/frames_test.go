@@ -3,7 +3,11 @@ package media
 import (
 	"bytes"
 	"fmt"
+	"image"
+	"image/color"
+	"image/gif"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -11,6 +15,55 @@ import (
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestRGBFrameEditsPreserveAnimation(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("FFmpeg required")
+	}
+	dir := t.TempDir()
+	g := gif.GIF{Delay: []int{4, 12, 20}, LoopCount: 2}
+	palette := color.Palette{color.Transparent, color.White}
+	for i := range g.Delay {
+		frame := image.NewPaletted(image.Rect(0, 0, 5, 3), palette)
+		frame.SetColorIndex(i, 1, 1)
+		g.Image = append(g.Image, frame)
+		g.Disposal = append(g.Disposal, gif.DisposalBackground)
+	}
+	input := VideoFile{Kind: KindGif, WorkDir: dir, Path: filepath.Join(dir, "in.gif"), Output: filepath.Join(dir, "out.webp"), nativeAnimation: "gif"}
+	f, err := os.Create(input.Path)
+	require.NoError(t, err)
+	require.NoError(t, gif.EncodeAll(f, &g))
+	require.NoError(t, f.Close())
+
+	err = input.EditRGBFrames(func(src, dst string, frame, total int) error {
+		require.Equal(t, 3, total)
+		source, err := readFramePNG(src)
+		require.NoError(t, err)
+		require.Equal(t, uint8(255), source.NRGBAAt(frame-1, 1).A)
+		// Stand in for an RGB model that changes the size and drops alpha.
+		edited := image.NewNRGBA(image.Rect(0, 0, 10, 6))
+		for i := range edited.Pix {
+			edited.Pix[i] = 255
+		}
+		return writeFramePNG(dst, edited)
+	})
+	require.NoError(t, err)
+
+	result := VideoFile{Kind: KindGif, Path: input.Output, nativeAnimation: "webp"}
+	decoded, err := result.decodeRGBA()
+	require.NoError(t, err)
+	defer decoded.Frames.Close()
+	require.Equal(t, 3, decoded.Loops)
+	require.Equal(t, []time.Duration{40 * time.Millisecond, 120 * time.Millisecond, 200 * time.Millisecond}, decoded.Durations)
+	require.Equal(t, 10, decoded.Frames.Width)
+	require.Equal(t, 6, decoded.Frames.Height)
+	for i := range g.Delay {
+		pixels, err := decoded.Frames.Frame(i)
+		require.NoError(t, err)
+		require.Equal(t, byte(255), pixels[(2*10+2*i)*4+3])
+		require.Equal(t, byte(0), pixels[3])
+	}
+}
 
 func TestRGBAFramesMemoryAndSpill(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

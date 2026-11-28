@@ -131,7 +131,7 @@ func (v *VideoFile) Encode(data FrameData) error {
 	}
 	if v.Kind != KindVideo {
 		v.Output = filepath.Join(v.WorkDir, "processed.webp")
-		return encodeWebP(data, v.Output)
+		return encodeWebP(v.Output, data.Durations, data.Loops, data.rgbaFrame)
 	}
 	var total time.Duration
 	for _, duration := range data.Durations {

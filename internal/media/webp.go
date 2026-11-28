@@ -27,19 +27,19 @@ import (
 	"unsafe"
 )
 
-func encodeWebP(data FrameData, output string) error {
+func encodeWebP(output string, durations []time.Duration, loops int, readFrame func(int) (int, int, []byte, error)) error {
 	var config C.WebPConfig
 	var options C.WebPAnimEncoderOptions
 	if C.WebPConfigInit(&config) == 0 || C.WebPAnimEncoderOptionsInit(&options) == 0 {
 		return fmt.Errorf("incompatible libwebp encoder version")
 	}
 	config.quality = 80
-	options.anim_params.loop_count = C.int(data.Loops)
+	options.anim_params.loop_count = C.int(loops)
 
 	var enc *C.WebPAnimEncoder
 	var elapsed time.Duration
-	for i, duration := range data.Durations {
-		width, height, pixels, err := data.rgbaFrame(i)
+	for i, duration := range durations {
+		width, height, pixels, err := readFrame(i)
 		if err != nil {
 			return err
 		}
