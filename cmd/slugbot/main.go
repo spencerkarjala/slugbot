@@ -106,11 +106,29 @@ func UpdateQueueViewCallback(view *exec.TaskQueueView) {
 }
 
 func getCommandList() string {
-	var keys []string
-	for key := range commandHandlers {
-		keys = append(keys, "`"+key+"`")
+	sim := []string{"help"}
+	standalone := []string{".saudiosm"}
+	var blocks []string
+	for name := range commandHandlers {
+		switch {
+		case strings.HasPrefix(name, "."):
+			standalone = append(standalone, name)
+		case strings.HasPrefix(name, "```"):
+			blocks = append(blocks, strings.TrimPrefix(name, "```"))
+		default:
+			sim = append(sim, name)
+		}
 	}
-	return strings.Join(keys, ", ")
+	for name := range audio.StableAudio3Prefixes {
+		if _, registered := commandHandlers[name]; !registered {
+			standalone = append(standalone, name)
+		}
+	}
+	group := func(label string, names []string) string {
+		slices.Sort(names)
+		return "**" + label + "**\n`" + strings.Join(names, "` `") + "`"
+	}
+	return strings.Join([]string{group(".sim", sim), group("Standalone", standalone), group("Code blocks", blocks)}, "\n\n")
 }
 
 type commandEvents struct {
@@ -255,8 +273,8 @@ func dispatchCommand(ctx commands.Command) error {
 	audio3, isAudio3 := audio.StableAudio3Prefixes[prefix]
 	switch {
 	case prefix == ".sim":
-		if len(parts) < 2 {
-			return ctx.Reply("Usage: .sim <word>")
+		if len(parts) < 2 || parts[1] == "help" {
+			return ctx.Reply(getCommandList())
 		}
 		name = parts[1]
 	case prefix == ".saudiosm":
@@ -266,7 +284,7 @@ func dispatchCommand(ctx commands.Command) error {
 	}
 	newCommand, ok := commandHandlers[name]
 	if !ok {
-		return ctx.Reply("Received unknown command '`" + name + "`'; must be one of '" + getCommandList() + "'")
+		return ctx.Reply(getCommandList())
 	}
 	command := newCommand()
 	command.SetContext(ctx)

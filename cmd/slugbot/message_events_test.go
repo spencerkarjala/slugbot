@@ -28,6 +28,30 @@ func discordResponse(body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 }
 
+func TestCommandListReply(t *testing.T) {
+	session, err := discordgo.New("Bot test")
+	require.NoError(t, err)
+	var reply discordgo.Message
+	session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.NoError(t, json.NewDecoder(req.Body).Decode(&reply))
+		return discordResponse(`{"id":"reply"}`), nil
+	})
+	for _, input := range []string{".sim help", ".sim", ".sim unknown"} {
+		msg := &discordgo.Message{ID: "1", ChannelID: "2", Author: &discordgo.User{ID: "3"}, Content: input}
+		reply.Content = ""
+		require.NoError(t, dispatchCommand(commands.Command{Session: session, Message: &discordgo.MessageCreate{Message: msg}}))
+		groups := strings.Split(reply.Content, "\n\n")
+		require.Len(t, groups, 3)
+		require.True(t, strings.HasPrefix(groups[0], "**.sim**\n"))
+		require.Contains(t, groups[0], "`magik`")
+		require.NotContains(t, groups[0], "`.")
+		require.True(t, strings.HasPrefix(groups[1], "**Standalone**\n"))
+		require.Contains(t, groups[1], "`.simagine`")
+		require.Contains(t, groups[1], "`.sa3m`")
+		require.Equal(t, "**Code blocks**\n`saudio` `toml`", groups[2])
+	}
+}
+
 func checkEditingStatus(t *testing.T, req *http.Request) {
 	t.Helper()
 	assert.Equal(t, http.MethodPatch, req.Method)
