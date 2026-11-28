@@ -21,34 +21,11 @@ static int addRGBA(WebPAnimEncoder *enc, const WebPConfig *config, const uint8_t
 import "C"
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 	"unsafe"
 )
-
-// All frame producers write this 8-bit RGBA PAM header followed by packed rows.
-func readRGBAFrame(path string) (width, height int, pixels []byte, err error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	header, pixels, ok := bytes.Cut(data, []byte("ENDHDR\n"))
-	const format = "P7\nWIDTH %d\nHEIGHT %d\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\n"
-	if !ok {
-		return 0, 0, nil, fmt.Errorf("missing PAM header in %s", path)
-	}
-	_, err = fmt.Sscanf(string(header), format, &width, &height)
-	if err != nil || width <= 0 || height <= 0 || width > C.WEBP_MAX_DIMENSION || height > C.WEBP_MAX_DIMENSION {
-		return 0, 0, nil, fmt.Errorf("invalid WebP input frame %s", path)
-	}
-	if len(pixels) != width*height*4 {
-		return 0, 0, nil, fmt.Errorf("incorrect RGBA data length in %s", path)
-	}
-	return width, height, pixels, nil
-}
 
 func encodeWebP(data FrameData, output string) error {
 	var config C.WebPConfig
@@ -62,9 +39,12 @@ func encodeWebP(data FrameData, output string) error {
 	var enc *C.WebPAnimEncoder
 	var elapsed time.Duration
 	for i, duration := range data.Durations {
-		width, height, pixels, err := readRGBAFrame(filepath.Join(data.Dir, fmt.Sprintf("frame-%08d.pam", i)))
+		width, height, pixels, err := data.rgbaFrame(i)
 		if err != nil {
 			return err
+		}
+		if width > C.WEBP_MAX_DIMENSION || height > C.WEBP_MAX_DIMENSION {
+			return fmt.Errorf("frame %d exceeds WebP canvas limits: %dx%d", i, width, height)
 		}
 		if i == 0 {
 			enc = C.WebPAnimEncoderNew(C.int(width), C.int(height), &options)

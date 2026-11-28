@@ -201,3 +201,42 @@ func TestMagikRejectsInvalidOptions(t *testing.T) {
 		require.ErrorContains(t, command.Validate(), ".sim magik", args)
 	}
 }
+
+func TestMagikAnimationWithoutImageMagick(t *testing.T) {
+	library, err := filepath.Abs("../../tools/sim-gpu/target/magik-cuda/libsim_magik.so")
+	require.NoError(t, err)
+	if _, err = os.Stat(library); err != nil {
+		t.Skip("direct CUDA library unavailable")
+	}
+	if exec.Command("nvidia-smi", "-L").Run() != nil {
+		t.Skip("CUDA device unavailable")
+	}
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	require.NoError(t, err)
+
+	palette := color.Palette{color.Transparent, color.RGBA{R: 220, A: 255}, color.RGBA{B: 210, A: 255}}
+	var fixture gif.GIF
+	fixture.LoopCount = 2
+	for i := range 3 {
+		img := image.NewPaletted(image.Rect(0, 0, 83, 47), palette)
+		for y := range 47 {
+			for x := range 83 {
+				img.SetColorIndex(x, y, uint8((x/9+y/5+i)%3))
+			}
+		}
+		fixture.Image = append(fixture.Image, img)
+		fixture.Delay = append(fixture.Delay, 3+i)
+	}
+	var input bytes.Buffer
+	require.NoError(t, gif.EncodeAll(&input, &fixture))
+	dir := t.TempDir()
+	t.Setenv("SLUGBOT_MAGIK_CUDA_DIR", dir)
+	cpu := runImageCommand(t, ".sim magik", "input.gif", "processed.webp", input.Bytes())
+
+	// Only the standalone CUDA library and FFmpeg are visible to the helper.
+	require.NoError(t, os.Symlink(library, filepath.Join(dir, "libsim_magik.so")))
+	require.NoError(t, os.Symlink(ffmpeg, filepath.Join(dir, "ffmpeg")))
+	t.Setenv("PATH", dir)
+	got := runImageCommand(t, ".sim magik", "input.gif", "processed.webp", input.Bytes())
+	require.Equal(t, cpu, got)
+}

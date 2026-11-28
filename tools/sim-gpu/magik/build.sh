@@ -4,6 +4,7 @@ set -eu -o pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 src=${1:?usage: build.sh /path/to/liblqr-git-checkout [output-directory]}
 out=${2:-"$here/../target/magik-cuda"}
+"$here/build-native.sh" "$out"
 revision=704a3194a9a0df7aaddbfa40306583b23407a88b  # liblqr v0.4.3
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT

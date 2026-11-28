@@ -8,6 +8,7 @@ RUN apt-get update \
         ca-certificates \
         curl \
         git \
+        libavformat-dev \
         libwebp-dev \
         pkg-config \
         sudo \

@@ -1,16 +1,32 @@
-# CUDA experiment for `.sim magik`
+# Native CUDA magik
 
-The optional Linux backend accelerates the liblqr seam-carving effect on CUDA. ImageMagick handles orientation, the 800-pixel working resize and the final resize.
+The bot calls `libsim_magik.so` in process. It bounds the working image to 800 pixels per side, carves seams in batches, and resizes each result to the input dimensions on the GPU. One CUDA block carves each frame. The standalone RGBA library has no ImageMagick dependency.
 
-For same-size RGB and RGBA animation frames with working dimensions of at least 6×6, one kernel launch carves a batch. Each block owns one frame, including all the horizontal and vertical shrink and grow passes. The pixels stay on the device between passes. ImageMagick's thread count does not limit the number of frames in this kernel.
+## Build
 
-The bot runs one CUDA magik request at a time. The filter takes the smaller of 4 GiB and currently free device memory, reserves 512 MiB for runtime overhead and packs as many frames as fit in the balance. The animation kernel uses about 68 bytes per working pixel for its RGBA float buffers and seam maps. If allocation fails, the filter retries with fewer frames.
+From the repository root, build for the installed GPU and CUDA host compiler:
 
-Stills, tiny images and other channel layouts use liblqr 0.4.3 (commit `704a3194a9a0df7aaddbfa40306583b23407a88b`) with CUDA seam maps where applicable. Both kernels preserve the reference's tie order and incremental cost tolerance.
+```sh
+tools/sim-gpu/magik/build-native.sh
+```
 
-## Build and run
+For an RTX 3090 with the GCC 14 host compiler use `CUDAARCH=sm_86 CUDAHOSTCXX=g++-14`. The default output directory is `tools/sim-gpu/target/magik-cuda`. Pass another directory to the script and set `SLUGBOT_MAGIK_CUDA_DIR` to load from there. Restart the bot after rebuilding a loaded library.
 
-Use ImageMagick 7 with liblqr and loadable filters, the MagickCore and GLib development files, GNU libtool, and a CUDA toolkit and driver. Run the following from the repository root.
+With ImageMagick 7 development headers available, the script also builds a MagickWand companion for still-image codecs, automatic orientation, metadata, and the CPU fallback. Small stills use CPU when both original dimensions are below 1000 and scale is below 6. Large or high-scale RGB stills use CUDA. Unusual sample layouts and tiny working dimensions use the reference CPU effect. Installations without the native libraries can use the ImageMagick CLI fallback.
+
+## Using frames from another helper
+
+CUDA helpers can reuse the separable Mitchell and Lanczos resampler in `tools/sim-gpu/cuda/resize.h`. It accepts device buffers and caller-owned scratch so intermediate images stay on the GPU.
+
+`VideoFile.EditRGBA` calls a transform with an ordered `RGBAFrames` store and handles decoding, encoding, frame timing, loop counts, and cleanup. Use `Transform` for a per-frame operation. For batch operations, use `Frame(i)` to borrow straight RGBA pixels and `Save(i, pixels)` to commit edits before borrowing another frame. Animated WebP goes directly to libwebp. For MP4, libavformat streams the transformed raw frames with their timestamps into FFmpeg's H.264 encoder, keeping the original audio mapping.
+
+Resident decoded pixels share a 4 GiB budget across these edits. RAM is committed as frames arrive and released after encoding. When another frame would exceed the budget, overflow uses an unlinked temporary file in the user's disk cache and reuses the last RAM slot for paging. FFmpeg, the codecs, and compressed input/output have separate memory needs.
+
+CUDA independently budgets the smaller of 4 GiB and free VRAM, reserving 512 MiB for the runtime. The transfer and resampling buffers count toward that limit. Carving uses the remaining space for as many frames as fit and retries smaller allocations if needed.
+
+## Reference filter
+
+The original ImageMagick filter and patched liblqr are available for comparison. To build them alongside the direct library:
 
 ```sh
 git clone --branch v0.4.3 --depth 1 https://github.com/carlobaldassi/liblqr.git /tmp/liblqr-0.4.3
@@ -18,12 +34,4 @@ tools/sim-gpu/magik/build.sh /tmp/liblqr-0.4.3
 python tools/sim-gpu/magik/verify.py --bench
 ```
 
-The build writes a private delegate and ImageMagick filter in `tools/sim-gpu/target/magik-cuda/`. The default build targets the visible GPU. For the RTX 3090 build tested here, `CUDAARCH=sm_86 CUDAHOSTCXX=g++-14` selects the target and host compiler explicitly.
-
-When the bot runs from the repository root, it finds the built filter automatically. Set `SLUGBOT_MAGIK_CUDA_DIR` to use another installation directory. Only the CUDA subprocess receives the private library and filter paths.
-
-A single still uses CPU when both original dimensions are under 1000 pixels and `-scale` is below 6. GIFs, other multi-frame images, and stills at or above either cutoff use CUDA when available. If the filter is missing or fails, the bot uses stock ImageMagick.
-
-## Verification
-
-`verify.py` compares decoded 16-bit RGBA samples, dimensions and GIF frame metadata against a separate stock ImageMagick process. It checks the CUDA trace for the expected batch launches, including when a reduced VRAM budget forces multiple batches. Run it with the normal system library search path. The benchmark reports median end-to-end transform time over three separate processes per backend, including CUDA startup, resize, decode and encode.
+`verify.py` compares that reference filter against stock ImageMagick. The Go integration tests exercise the bot's direct media path.

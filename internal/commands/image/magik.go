@@ -1,17 +1,17 @@
 package image
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"math"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 
 	"slugbot/internal/commands"
+	"slugbot/internal/cuda"
 	"slugbot/internal/io/slog"
 	"slugbot/internal/media"
 )
@@ -19,9 +19,6 @@ import (
 type MagikCommand struct {
 	commands.Command
 }
-
-// Concurrent Discord requests share one magik VRAM budget.
-var magikCUDA sync.Mutex
 
 func (c *MagikCommand) Usage() string {
 	return "Usage: `.sim magik [-scale <1–10>]`\nScale controls the seam-carving strength (default 2.0)."
@@ -63,59 +60,67 @@ func (c *MagikCommand) Apply() error {
 	})
 }
 
-func prefersMagikCUDA(f *media.VideoFile, scale float64) bool {
-	if f.Kind != media.KindImage || scale >= 6 {
-		return true
-	}
-	// Read original dimensions and frame count before the 800-pixel working resize.
-	header, err := exec.Command("magick", "identify", "-ping", "-format", "%w %h %n\n", f.Path).Output()
-	if err != nil {
-		return false
-	}
-	var width, height, frames int
-	_, err = fmt.Sscan(string(header), &width, &height, &frames)
-	return err == nil && (frames > 1 || width >= 1000 || height >= 1000)
-}
-
-func magikCUDAEnv() []string {
-	dir := os.Getenv("SLUGBOT_MAGIK_CUDA_DIR")
-	if dir == "" {
-		dir = "tools/sim-gpu/target/magik-cuda"
-	}
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return nil
-	}
-	if _, err := os.Stat(filepath.Join(dir, "slugmagik.la")); err != nil {
-		return nil
-	}
-	libraryPath := dir
-	if inherited := os.Getenv("LD_LIBRARY_PATH"); inherited != "" {
-		libraryPath += string(os.PathListSeparator) + inherited
-	}
-	return []string{"LD_LIBRARY_PATH=" + libraryPath, "MAGICK_FILTER_MODULE_PATH=" + dir}
+// CPU compatibility for installations without the optional native library.
+func magikCPUArgs(scale float64) []string {
+	shrink := "%[fx:max(1,floor(w/2))]x%[fx:max(1,floor(h/2))]+" + strconv.Itoa(int(scale/2)) + "+0!"
+	grow := "%[fx:floor(w*1.5)]x%[fx:floor(h*1.5)]+" + strconv.FormatFloat(scale, 'f', -1, 64) + "+0!"
+	return []string{"-set", "option:magik-original-size", "%wx%h!", "-resize", "800x800>", "-liquid-rescale", shrink, "-liquid-rescale", grow, "-resize", "%[option:magik-original-size]"}
 }
 
 func magik(f *media.VideoFile, scale float64) (*media.FrameData, error) {
-	scaleArg := strconv.FormatFloat(scale, 'f', -1, 64)
-	run := func(env []string, carve ...string) (*media.FrameData, error) {
-		args := []string{"-set", "option:magik-original-size", "%wx%h!", "-resize", "800x800>"}
-		args = append(args, carve...)
-		args = append(args, "-resize", "%[option:magik-original-size]")
-		// Keep ImageMagick's resizes on the CPU so only the CUDA filter allocates VRAM.
-		return runMagick(f, append(env, "MAGICK_OCL_DEVICE=false"), args...)
-	}
-	if env := magikCUDAEnv(); env != nil && prefersMagikCUDA(f, scale) {
-		magikCUDA.Lock()
-		frames, err := run(env, "-process", "slugmagik "+scaleArg)
-		magikCUDA.Unlock()
+	native, err := cuda.OpenMagik()
+	if f.Kind == media.KindImage {
 		if err == nil {
-			return frames, nil
+			if _, err = native.Still(f.Path, f.Output, scale); err == nil {
+				return nil, nil
+			}
 		}
-		slog.Warn("CUDA magik failed, retrying on CPU:", err)
+		return runMagick(f, []string{"MAGICK_OCL_DEVICE=false"}, magikCPUArgs(scale)...)
 	}
-	// Geometry offsets set the maximum sideways seam step and zero rigidity.
-	shrink := "%[fx:max(1,floor(w/2))]x%[fx:max(1,floor(h/2))]+" + strconv.Itoa(int(scale/2)) + "+0!"
-	grow := "%[fx:floor(w*1.5)]x%[fx:floor(h*1.5)]+" + scaleArg + "+0!"
-	return run(nil, "-liquid-rescale", shrink, "-liquid-rescale", grow)
+	if err == nil {
+		err = f.EditRGBA(func(s *media.RGBAFrames) error { return native.Frames(s, scale) })
+		if !errors.Is(err, cuda.ErrDevice) {
+			return nil, err
+		}
+		slog.Warn("Retrying magik from the original input on CPU:", err)
+		if native.HasCPU() {
+			return nil, f.EditRGBA(func(s *media.RGBAFrames) error { return native.CPUFrames(s, scale) })
+		}
+	}
+	return nil, f.EditRGBA(func(s *media.RGBAFrames) error {
+		args := []string{"-size", fmt.Sprintf("%dx%d", s.Width, s.Height), "-depth", "8", "rgba:-"}
+		args = append(args, magikCPUArgs(scale)...)
+		args = append(args, "-depth", "8", "rgba:-")
+		return s.Transform(func(p []byte) error {
+			cmd := exec.Command("magick", args...)
+			cmd.Env = append(cmd.Environ(), "MAGICK_OCL_DEVICE=false")
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				return err
+			}
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				in.Close()
+				return err
+			}
+			var log bytes.Buffer
+			cmd.Stderr = &log
+			if err = cmd.Start(); err != nil {
+				in.Close()
+				out.Close()
+				return err
+			}
+			// Finish sending this single frame before reusing its storage for output.
+			_, err = in.Write(p)
+			in.Close()
+			if err == nil {
+				_, err = io.ReadFull(out, p)
+			}
+			out.Close()
+			if waitErr := cmd.Wait(); waitErr != nil {
+				return fmt.Errorf("CPU magik: %w: %s", waitErr, log.String())
+			}
+			return err
+		})
+	})
 }

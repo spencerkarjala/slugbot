@@ -7,37 +7,39 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"slugbot/internal/media"
+	"slugbot/internal/cuda"
 )
 
 func TestMagikCUDARouting(t *testing.T) {
-	if _, err := exec.LookPath("magick"); err != nil {
-		t.Skip("ImageMagick is required to probe the input dimensions")
+	dir, err := filepath.Abs("../../../tools/sim-gpu/target/magik-cuda")
+	require.NoError(t, err)
+	t.Setenv("SLUGBOT_MAGIK_CUDA_DIR", dir)
+	native, err := cuda.OpenMagik()
+	if err != nil {
+		t.Skip(err)
 	}
 	for _, tc := range []struct {
 		name, size string
 		scale      float64
-		kind       media.Kind
-		frames     int
-		wantCUDA   bool
+		gpu        bool
 	}{
-		{"small still", "999x999", 5.99, media.KindImage, 1, false},
-		{"wide still", "1000x10", 2, media.KindImage, 1, true},
-		{"tall still", "10x1000", 2, media.KindImage, 1, true},
-		{"high scale", "10x10", 6, media.KindImage, 1, true},
-		{"GIF", "10x10", 1, media.KindGif, 1, true},
-		{"video", "10x10", 1, media.KindVideo, 1, true},
-		{"multiple frames", "10x10", 1, media.KindImage, 2, true},
+		{"high scale", "37x29", 6, true},
+		{"small still", "37x29", 5.99, false},
+		{"wide still", "1000x47", 2, true},
+		{"tall still", "47x1000", 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "input.miff")
-			args := []string{"-size", tc.size}
-			for range tc.frames {
-				args = append(args, "xc:black")
+			dir := t.TempDir()
+			input, output := filepath.Join(dir, "input.png"), filepath.Join(dir, "out.png")
+			require.NoError(t, exec.Command("magick", "-size", tc.size, "-seed", "7", "plasma:fractal", input).Run())
+			gpu, err := native.Still(input, output, tc.scale)
+			require.NoError(t, err)
+			if tc.gpu && !gpu {
+				if exec.Command("nvidia-smi", "-L").Run() != nil {
+					t.Skip("CUDA device unavailable")
+				}
 			}
-			require.NoError(t, exec.Command("magick", append(args, path)...).Run())
-			f := &media.VideoFile{Path: path, Kind: tc.kind}
-			require.Equal(t, tc.wantCUDA, prefersMagikCUDA(f, tc.scale))
+			require.Equal(t, tc.gpu, gpu)
 		})
 	}
 }
