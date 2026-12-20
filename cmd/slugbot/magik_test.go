@@ -104,6 +104,9 @@ func TestMagikReplyToTenorGIF(t *testing.T) {
 	require.Contains(t, string(probe), "h264,0.800000")
 	require.Contains(t, strings.ToLower(string(probe)), "aac")
 	const videoURL = "https://media.tenor.com/example/tenor.mp4?token=a%2Bb+c"
+	const posterURL = "https://media.tenor.com/example/preview.gif"
+	var poster bytes.Buffer
+	require.NoError(t, gif.Encode(&poster, image.NewGray(image.Rect(0, 0, 64, 48)), nil))
 	reply := &discordgo.Message{ID: "10", ChannelID: "2", Embeds: []*discordgo.MessageEmbed{{
 		Type: discordgo.EmbedTypeGifv, URL: "https://tenor.com/view/example-gif-123",
 		Provider:  &discordgo.MessageEmbedProvider{Name: "Tenor"},
@@ -113,6 +116,9 @@ func TestMagikReplyToTenorGIF(t *testing.T) {
 	oldClient := http.DefaultClient
 	t.Cleanup(func() { http.DefaultClient = oldClient })
 	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == posterURL {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(poster.Bytes()))}, nil
+		}
 		require.Equal(t, videoURL, req.URL.String())
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(clip))}, nil
 	})}
@@ -123,6 +129,16 @@ func TestMagikReplyToTenorGIF(t *testing.T) {
 		{"included reply", reply},
 		{"fetched reply", nil},
 		{"incomplete embed", &discordgo.Message{ID: "10", Embeds: []*discordgo.MessageEmbed{{URL: reply.Embeds[0].URL}}}},
+		{"single-frame GIF poster", &discordgo.Message{ID: "10", Embeds: []*discordgo.MessageEmbed{{
+			Type: discordgo.EmbedTypeGifv, URL: reply.Embeds[0].URL,
+			Image: &discordgo.MessageEmbedImage{URL: posterURL}, Video: reply.Embeds[0].Video,
+		}}}},
+		{"Tenor without provider or type", &discordgo.Message{ID: "10", Embeds: []*discordgo.MessageEmbed{{
+			URL: reply.Embeds[0].URL, Image: &discordgo.MessageEmbedImage{URL: posterURL}, Video: reply.Embeds[0].Video,
+		}}}},
+		{"Tenor thumbnail before video loads", &discordgo.Message{ID: "10", Embeds: []*discordgo.MessageEmbed{{
+			URL: reply.Embeds[0].URL, Thumbnail: reply.Embeds[0].Thumbnail,
+		}}}},
 		{"animated MP4 attachment", &discordgo.Message{ID: "10", Attachments: []*discordgo.MessageAttachment{{
 			URL: videoURL, ContentType: "video/mp4", Filename: "clip.mp4", Flags: 1 << 5,
 		}}}},

@@ -1,6 +1,7 @@
 package media
 
 import (
+	"net/url"
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
@@ -49,6 +50,15 @@ func walkMessage(msg *discordgo.Message) []Candidate {
 	return out
 }
 
+func isTenorURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "tenor.com" || strings.HasSuffix(host, ".tenor.com")
+}
+
 func candidatesFromEmbed(embed *discordgo.MessageEmbed) []Candidate {
 	if embed == nil {
 		return nil
@@ -68,9 +78,11 @@ func candidatesFromEmbed(embed *discordgo.MessageEmbed) []Candidate {
 			Source: SourceEmbed,
 		})
 	}
-	// A GIFV poster can be a still even when Discord provides a full animation.
+	// Partial Tenor embeds can arrive with a thumbnail but no type or provider.
+	// Leave those unresolved so the reply lookup can fetch the complete embed.
 	animated := embed.Type == discordgo.EmbedTypeGifv ||
-		(embed.Provider != nil && strings.EqualFold(embed.Provider.Name, "Tenor"))
+		(embed.Provider != nil && strings.EqualFold(embed.Provider.Name, "Tenor")) ||
+		isTenorURL(embed.URL) || (embed.Video != nil && isTenorURL(embed.Video.URL))
 	if animated {
 		var video string
 		if embed.Video != nil {
@@ -79,13 +91,14 @@ func candidatesFromEmbed(embed *discordgo.MessageEmbed) []Candidate {
 		if video == "" && Classify(embed.URL, "", "") == KindVideo {
 			video = embed.URL
 		}
-		if embed.Image != nil && Classify(embed.Image.URL, "", "") == KindGif {
-			add(embed.Image.URL, KindGif)
-		} else if Classify(embed.URL, "", "") == KindGif {
-			add(embed.URL, KindGif)
-		} else if video != "" {
+		// Even a .gif poster can contain just one frame.
+		if video != "" {
 			out = append(out, Candidate{Kind: KindGif, URL: video, Source: SourceEmbed,
 				videoBackedGIF: Classify(video, "", "") != KindGif})
+		} else if Classify(embed.URL, "", "") == KindGif {
+			add(embed.URL, KindGif)
+		} else if embed.Image != nil && Classify(embed.Image.URL, "", "") == KindGif {
+			add(embed.Image.URL, KindGif)
 		}
 		// Keep the original video representation available to video-only requests.
 		if Classify(video, "", "") == KindVideo {
