@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 )
 
 func Download(c Candidate) (path string, cleanup func(), err error) {
@@ -16,7 +18,33 @@ func Download(c Candidate) (path string, cleanup func(), err error) {
 		}
 		ext = kind.Extension("")
 	}
+	if c.Kind == KindImage || (c.Kind == KindGif && !c.videoBackedGIF) {
+		c.URL = animatedProxyURL(c.URL)
+	}
 	return downloadFile(c.URL, ext)
+}
+
+// Discord's image proxy returns the first frame of animated WebPs by default.
+// Request all frames so OpenVideoFile can detect animation from the bytes.
+func animatedProxyURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	host, domain, _ := strings.Cut(strings.ToLower(u.Hostname()), ".")
+	if domain != "discordapp.net" || (host != "media" && !strings.HasPrefix(host, "images-ext-")) {
+		return raw
+	}
+	// Preserve existing query escapes and ordering on signed URLs.
+	params := []string{}
+	for param := range strings.SplitSeq(u.RawQuery, "&") {
+		key, _, _ := strings.Cut(param, "=")
+		if param != "" && key != "animated" {
+			params = append(params, param)
+		}
+	}
+	u.RawQuery = strings.Join(append(params, "animated=true"), "&")
+	return u.String()
 }
 
 func downloadFile(rawURL, ext string) (path string, cleanup func(), err error) {

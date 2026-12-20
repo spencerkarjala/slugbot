@@ -62,6 +62,20 @@ func TestMagikCommand(t *testing.T) {
 	data := runImageCommand(t, ".sim magik", "input.gif", "processed.webp", input.Bytes())
 	checkWebP(t, data, 31, 19, 4, []float64{0.07, 0.19})
 
+	t.Run("Discord external WebP thumbnail", func(t *testing.T) {
+		const original = "https://gif.fxtwitter.com/tweet_video/example.webp"
+		const proxy = "https://images-ext-1.discordapp.net/external/hash/https/gif.fxtwitter.com/tweet_video/example.webp"
+		msg := &discordgo.Message{ID: "2", ChannelID: "3", Content: ".sim magik", Author: &discordgo.User{ID: "4"},
+			MessageReference: &discordgo.MessageReference{MessageID: "1"},
+			ReferencedMessage: &discordgo.Message{ID: "1", Embeds: []*discordgo.MessageEmbed{{
+				Type: discordgo.EmbedTypeImage, URL: original,
+				Thumbnail: &discordgo.MessageEmbedThumbnail{URL: original, ProxyURL: proxy},
+			}}},
+		}
+		edited, _ := runImageMessage(t, msg, proxy+"?animated=true", "processed.webp", data)
+		checkWebP(t, edited, 31, 19, 4, []float64{0.07, 0.19})
+	})
+
 	// Both the encoder and the timing-only path use Discord's playback minimum.
 	fromGIF := runImageCommand(t, ".sim frametime 1", "input.gif", "processed.webp", input.Bytes())
 	checkWebP(t, fromGIF, 31, 19, 4, []float64{0.011, 0.011})

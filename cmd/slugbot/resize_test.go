@@ -103,8 +103,16 @@ func runImageCommand(t *testing.T, command, filename, outputName string, input [
 
 func runImageCommandReply(t *testing.T, command, filename, outputName string, input []byte) ([]byte, string) {
 	t.Helper()
-	require.True(t, isCommand(command))
 	url := "https://example.test/" + filename
+	msg := &discordgo.Message{ID: "1", ChannelID: "2", Content: command, Author: &discordgo.User{ID: "3"},
+		Attachments: []*discordgo.MessageAttachment{{Filename: filename, URL: url}},
+	}
+	return runImageMessage(t, msg, url, outputName, input)
+}
+
+func runImageMessage(t *testing.T, msg *discordgo.Message, url, outputName string, input []byte) ([]byte, string) {
+	t.Helper()
+	require.True(t, isCommand(msg.Content))
 	oldClient := http.DefaultClient
 	defer func() { http.DefaultClient = oldClient }()
 	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -125,9 +133,6 @@ func runImageCommandReply(t *testing.T, command, filename, outputName string, in
 		require.NoError(t, err)
 		return discordResponse(`{"id":"reply"}`), nil
 	})
-	msg := &discordgo.Message{ID: "1", ChannelID: "2", Content: command, Author: &discordgo.User{ID: "3"},
-		Attachments: []*discordgo.MessageAttachment{{Filename: filename, URL: url}},
-	}
 	require.NoError(t, dispatchCommand(commands.Command{Session: session, Message: &discordgo.MessageCreate{Message: msg}}))
 	require.NotEmpty(t, uploaded)
 	return uploaded, reply.Content
