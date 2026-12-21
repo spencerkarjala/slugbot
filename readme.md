@@ -28,3 +28,20 @@ The command skips live streams and videos longer than 20 minutes. It sets a
 200 MiB download limit per source stream and a five-minute processing timeout.
 The bot compresses the MP4 if needed and reports when the full video won't fit
 in a Discord upload.
+
+## Media lookup
+
+All commands use `internal/media` to select inputs. Declare the media kinds,
+count, and any file restrictions in a `media.Request`. Keep channel history
+queries inside `media.Find`. Use a zero history limit for optional inputs
+such as audio for a text prompt.
+
+Discord attachments, embeds, and media components share the same lookup.
+Bot uploads are eligible inputs. An explicit reply with no matching media
+stops the search. Commands that need two inputs can fill the second slot
+from history without counting the reply twice.
+
+YouTube and direct video links are separate, opt-in media kinds.
+`internal/media/links` handles YouTube extraction and downloads, including
+timestamped sections. Use `media.Download` or `media.DownloadContext` for
+media files.

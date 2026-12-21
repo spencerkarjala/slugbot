@@ -314,3 +314,50 @@ func TestMagikAnimationWithoutImageMagick(t *testing.T) {
 	got := runImageCommand(t, ".sim magik", "input.gif", "processed.webp", input.Bytes())
 	require.Equal(t, cpu, got)
 }
+
+// Both commands should select the latest bot upload, even when another
+// message on the same Discord history page has an unsupported component.
+func TestVideoCommandsShareBotAttachmentLookup(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "magick"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s required", tool)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "processed.mp4")
+	require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+		"testsrc2=size=64x48:rate=5:duration=1", "-c:v", "libx264", path).Run())
+	const link = "https://cdn.discordapp.com/attachments/2/8/processed.mp4?ex=abc&hm=a%2Bb+c&"
+	oldClient := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = oldClient })
+	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, link, req.URL.String())
+		f, err := os.Open(path)
+		require.NoError(t, err)
+		return &http.Response{StatusCode: http.StatusOK, Body: f}, nil
+	})}
+	for command, output := range map[string]string{".sim magik": "processed.mp4", ".sim snip 0 0.6": "snip.mp4"} {
+		t.Run(command, func(t *testing.T) {
+			s, err := discordgo.New("Bot test")
+			require.NoError(t, err)
+			var uploaded bool
+			s.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodGet {
+					require.Equal(t, "before=10&limit=50", req.URL.RawQuery)
+					return discordResponse(`[
+						{"id":"9","author":{"bot":true},"attachments":[{"filename":"processed.mp4","content_type":"video/mp4","url":"` + link + `"}]},
+						{"id":"8","components":[{"type":999}]}
+					]`), nil
+				}
+				file, header, err := req.FormFile("files[0]")
+				require.NoError(t, err)
+				defer file.Close()
+				require.Equal(t, output, header.Filename)
+				require.Positive(t, header.Size)
+				uploaded = true
+				return discordResponse(`{"id":"11"}`), nil
+			})
+			runCommand(s, &discordgo.Message{ID: "10", ChannelID: "2", Author: &discordgo.User{ID: "1"}, Content: command}, false)
+			require.True(t, uploaded)
+		})
+	}
+}
