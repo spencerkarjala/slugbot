@@ -21,5 +21,5 @@ type Candidate struct {
 type Request struct {
 	Kinds  []Kind
 	Count  int
-	accept func(Candidate) bool
+	Accept func(Candidate) bool
 }

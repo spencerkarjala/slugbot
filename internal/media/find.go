@@ -1,6 +1,7 @@
 package media
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -11,6 +12,10 @@ import (
 
 const DefaultHistoryLimit = 50
 
+var ErrNotFound = errors.New("no matching media")
+
+// Find is the common input search for all media commands. A zero history limit
+// permits optional inputs without picking up unrelated earlier uploads.
 func Find(
 	session *discordgo.Session,
 	msg *discordgo.MessageCreate,
@@ -47,7 +52,7 @@ func find(session *discordgo.Session, msg *discordgo.MessageCreate, reqs []Reque
 					continue
 				}
 				cand = decodeURL(cand)
-				if r.accept != nil && !r.accept(cand) {
+				if r.Accept != nil && !r.Accept(cand) {
 					continue
 				}
 				results[i] = append(results[i], cand)
@@ -66,35 +71,46 @@ func find(session *discordgo.Session, msg *discordgo.MessageCreate, reqs []Reque
 		return results, nil
 	}
 
-	if msg.MessageReference != nil {
+	var refID string
+	if ref := msg.MessageReference; ref != nil {
+		refID = ref.MessageID
 		before := slices.Clone(remaining)
 		if consume(walkMessage(msg.ReferencedMessage)) {
 			return results, nil
 		}
 		// A reply can arrive before Discord finishes populating its embed.
 		if slices.Equal(before, remaining) {
-			reply, err := session.ChannelMessage(msg.ChannelID, msg.MessageReference.MessageID)
-			if err == nil && consume(walkMessage(reply)) {
+			reply, err := readReply(session, msg.ChannelID, refID)
+			if err != nil {
+				return nil, err
+			}
+			if consume(walkMessage(reply)) {
+				return results, nil
+			}
+		}
+		// Don't silently replace an explicit reply with an unrelated message.
+		// Multi-input commands can still fill the remaining slots from history.
+		if replyOnly || slices.Equal(before, remaining) {
+			return results, fmt.Errorf("%w in the message you replied to: %s", ErrNotFound, missingSummary(reqs, remaining))
+		}
+	}
+
+	if historyLimit > 0 {
+		msgs, err := readHistory(session, msg.ChannelID, msg.ID, historyLimit)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			if m.ID != "" && (m.ID == msg.ID || m.ID == refID) {
+				continue
+			}
+			if consume(walkMessage(m.message())) {
 				return results, nil
 			}
 		}
 	}
 
-	if !replyOnly && historyLimit > 0 {
-		msgs, err := session.ChannelMessages(msg.ChannelID, historyLimit, msg.ID, "", "")
-		if err == nil {
-			for _, m := range msgs {
-				if m.ID == msg.ID {
-					continue
-				}
-				if consume(walkMessage(m)) {
-					return results, nil
-				}
-			}
-		}
-	}
-
-	return results, fmt.Errorf("could not satisfy media request: %s", missingSummary(reqs, remaining))
+	return results, fmt.Errorf("%w: %s", ErrNotFound, missingSummary(reqs, remaining))
 }
 
 // FindImageEditInput keeps an explicit edit reply bound to the referenced
@@ -115,7 +131,7 @@ func FindVideoFile(session *discordgo.Session, msg *discordgo.MessageCreate, kin
 	var cleanup func()
 	var openErr error
 	req := Request{Count: 1, Kinds: []Kind{KindImage, KindGif, KindVideo}}
-	req.accept = func(c Candidate) bool {
+	req.Accept = func(c Candidate) bool {
 		if !kindsContain(kinds, c.Kind) {
 			ext := extOf(c.URL, c.Filename)
 			if c.Kind != KindImage || !kindsContain(kinds, KindGif) || (ext != ".webp" && ext != ".apng") {
