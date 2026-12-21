@@ -29,7 +29,7 @@ func classifyByExt(ext string) Kind {
 		return KindImage
 	case ".mp4", ".webm", ".ogv", ".avi", ".mkv", ".mov", ".flv":
 		return KindVideo
-	case ".mp3", ".ogg", ".wav", ".flac", ".m4a":
+	case ".mp3", ".ogg", ".wav", ".flac", ".m4a", ".opus":
 		return KindAudio
 	}
 	return KindUnknown

@@ -14,6 +14,7 @@ import (
 	"slugbot/internal/discord"
 	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
+	"slugbot/internal/media"
 )
 
 // StableAudio3TestCommand is the dispatcher for .saudio3test subcommands. Each
@@ -222,37 +223,6 @@ func parseShuffleArgs(fields []string) (*shuffleParams, error) {
 	return p, nil
 }
 
-// collectAudioURL finds a single audio file: the replied-to message, then this
-// message's own attachments, then the most recent audio in channel history.
-// Same lookup order as .scodi2.
-func (c *StableAudio3TestCommand) collectAudioURL() (string, error) {
-	if c.Message.MessageReference != nil {
-		ref, err := c.Session.ChannelMessage(c.Message.ChannelID, c.Message.MessageReference.MessageID)
-		if err != nil {
-			return "", fmt.Errorf("could not fetch replied-to message: %w", err)
-		}
-		if urls := audioURLs(ref.Attachments); len(urls) > 0 {
-			return urls[0], nil
-		}
-	}
-	if urls := audioURLs(c.Message.Attachments); len(urls) > 0 {
-		return urls[0], nil
-	}
-	msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, c.Message.ID, "", "")
-	if err != nil {
-		return "", fmt.Errorf("could not fetch chat history: %w", err)
-	}
-	for _, m := range msgs {
-		if m.ID == c.Message.ID {
-			continue
-		}
-		if urls := audioURLs(m.Attachments); len(urls) > 0 {
-			return urls[0], nil
-		}
-	}
-	return "", fmt.Errorf("need a .wav/.mp3/.flac (reply to one, attach one, or have one in recent history)")
-}
-
 func makeShuffleFilename(srcName string, p *shuffleParams, ts int64) string {
 	base := truncate(srcName, 80)
 	base = whitespaceRegex.ReplaceAllString(base, "-")
@@ -371,28 +341,28 @@ func (cmd *StableAudio3TestCommand) applyMix(rest []string) error {
 	}
 	defer fp.Stop()
 
-	urlA, urlB, err := collectTwoAudioURLs(cmd.Session, cmd.Message)
+	inputs, err := audioInputs(cmd.Session, cmd.Message, 2, media.DefaultHistoryLimit, audioExts)
 	if err != nil {
 		return err
 	}
 
-	srcAName := filenameFromURL(urlA)
-	srcBName := filenameFromURL(urlB)
+	srcAName := inputs[0].Filename
+	srcBName := inputs[1].Filename
 	if updateErr := fp.Update(fmt.Sprintf("Mixing `%s` × `%s` (gainA=%g gainB=%g)…",
 		srcAName, srcBName, params.GainA, params.GainB)); updateErr != nil {
 		slog.Warn("failed to update poll message: ", updateErr)
 	}
 
-	pathA, err := downloadAudioFile(urlA)
+	pathA, cleanupA, err := media.Download(inputs[0])
 	if err != nil {
 		return fmt.Errorf("failed to download clip A: %w", err)
 	}
-	defer os.Remove(pathA)
-	pathB, err := downloadAudioFile(urlB)
+	defer cleanupA()
+	pathB, cleanupB, err := media.Download(inputs[1])
 	if err != nil {
 		return fmt.Errorf("failed to download clip B: %w", err)
 	}
-	defer os.Remove(pathB)
+	defer cleanupB()
 
 	timestamp := time.Now().Unix()
 	outFile := makeMixFilename(srcAName, params, timestamp)
@@ -497,12 +467,12 @@ func (cmd *StableAudio3TestCommand) applyTransform(rest []string) error {
 	}
 	defer fp.Stop()
 
-	url, err := cmd.collectAudioURL()
+	inputs, err := audioInputs(cmd.Session, cmd.Message, 1, media.DefaultHistoryLimit, audioExts)
 	if err != nil {
 		return err
 	}
 
-	srcName := filenameFromURL(url)
+	srcName := inputs[0].Filename
 	renormTag := ""
 	if params.Renormalize {
 		renormTag = " renorm"
@@ -512,11 +482,11 @@ func (cmd *StableAudio3TestCommand) applyTransform(rest []string) error {
 		slog.Warn("failed to update poll message: ", updateErr)
 	}
 
-	inputPath, err := downloadAudioFile(url)
+	inputPath, cleanup, err := media.Download(inputs[0])
 	if err != nil {
 		return fmt.Errorf("failed to download audio file: %w", err)
 	}
-	defer os.Remove(inputPath)
+	defer cleanup()
 
 	timestamp := time.Now().Unix()
 	outFile := makeTransformFilename(srcName, params, timestamp)
@@ -566,12 +536,12 @@ func (cmd *StableAudio3TestCommand) applyShuffle(rest []string) error {
 	}
 	defer fp.Stop()
 
-	url, err := cmd.collectAudioURL()
+	inputs, err := audioInputs(cmd.Session, cmd.Message, 1, media.DefaultHistoryLimit, audioExts)
 	if err != nil {
 		return err
 	}
 
-	srcName := filenameFromURL(url)
+	srcName := inputs[0].Filename
 	site := "bottleneck"
 	if params.LayerSet {
 		site = fmt.Sprintf("layer %d", params.Layer)
@@ -580,11 +550,11 @@ func (cmd *StableAudio3TestCommand) applyShuffle(rest []string) error {
 		slog.Warn("failed to update poll message: ", updateErr)
 	}
 
-	inputPath, err := downloadAudioFile(url)
+	inputPath, cleanup, err := media.Download(inputs[0])
 	if err != nil {
 		return fmt.Errorf("failed to download audio file: %w", err)
 	}
-	defer os.Remove(inputPath)
+	defer cleanup()
 
 	timestamp := time.Now().Unix()
 	outFile := makeShuffleFilename(srcName, params, timestamp)

@@ -139,40 +139,6 @@ var validStableAudio3Samplers = map[string]bool{
 // interprets as URL-spec protocol/query markers when writing FLAC output.
 var stableAudio3FilenameUnsafeRegex = regexp.MustCompile(`[:?]`)
 
-// isStableAudio3InitAudio reports whether a filename is an accepted --init_audio
-// input. torchaudio's ffmpeg backend decodes anything in the shared audioExts
-// set, so we gate on the same filename match the rest of the audio commands use.
-func isStableAudio3InitAudio(filename string) bool {
-	_, ok := hasAudioExt(filename)
-	return ok
-}
-
-// Prefer audio attached to the command, then audio on the replied-to message.
-func downloadStableAudio3Input(session *discordgo.Session, message *discordgo.MessageCreate) (string, error) {
-	for _, att := range message.Attachments {
-		if isStableAudio3InitAudio(att.Filename) {
-			return downloadAndSave(att.URL)
-		}
-	}
-	if message.MessageReference != nil {
-		refMsg, err := session.ChannelMessage(message.ChannelID, message.MessageReference.MessageID)
-		if err != nil {
-			slog.Warn("could not fetch referenced message: ", err)
-			return "", nil
-		}
-		for _, att := range refMsg.Attachments {
-			if isStableAudio3InitAudio(att.Filename) {
-				path, err := downloadAndSave(att.URL)
-				if err != nil {
-					return "", fmt.Errorf("failed to download audio input from reply")
-				}
-				return path, nil
-			}
-		}
-	}
-	return "", nil
-}
-
 // resolveStableAudio3Variant maps (size, domain, base) to the upstream model name.
 // Returns an error for combinations that don't exist in the upstream registry or
 // that aren't currently runnable on this hardware.
@@ -673,6 +639,9 @@ func (cmd *StableAudio3Command) Apply() error {
 	initAudioPath, err := downloadStableAudio3Input(cmd.Session, cmd.Message)
 	if err != nil {
 		return err
+	}
+	if initAudioPath != "" {
+		defer os.Remove(initAudioPath)
 	}
 
 	// Medium uses a separate uv project that loads the model in fp16 (the

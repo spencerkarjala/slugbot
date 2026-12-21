@@ -12,6 +12,7 @@ import (
 	"slugbot/internal/discord"
 	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
+	"slugbot/internal/media"
 )
 
 // Codi2Command is an experimental, single-file CoDiCodec mangler. Unlike .scodi
@@ -87,36 +88,6 @@ func parseCodi2Args(fields []string) (version string, pyFlags []string, err erro
 	return version, pyFlags, nil
 }
 
-// collectWavURL finds a single audio file: the replied-to message, then this
-// message's own attachments, then the most recent audio in channel history.
-func (c *Codi2Command) collectWavURL() (string, error) {
-	if c.Message.MessageReference != nil {
-		ref, err := c.Session.ChannelMessage(c.Message.ChannelID, c.Message.MessageReference.MessageID)
-		if err != nil {
-			return "", fmt.Errorf("could not fetch replied-to message: %w", err)
-		}
-		if urls := audioURLs(ref.Attachments); len(urls) > 0 {
-			return urls[0], nil
-		}
-	}
-	if urls := audioURLs(c.Message.Attachments); len(urls) > 0 {
-		return urls[0], nil
-	}
-	msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, c.Message.ID, "", "")
-	if err != nil {
-		return "", fmt.Errorf("could not fetch chat history: %w", err)
-	}
-	for _, m := range msgs {
-		if m.ID == c.Message.ID {
-			continue
-		}
-		if urls := audioURLs(m.Attachments); len(urls) > 0 {
-			return urls[0], nil
-		}
-	}
-	return "", fmt.Errorf("need a .wav/.mp3/.flac (reply to one, attach one, or have one in recent history)")
-}
-
 func (cmd *Codi2Command) Apply() error {
 	if err := cmd.Validate(); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
@@ -134,20 +105,20 @@ func (cmd *Codi2Command) Apply() error {
 	defer fp.Stop()
 	progressFile := fp.FilePath
 
-	url, err := cmd.collectWavURL()
+	inputs, err := audioInputs(cmd.Session, cmd.Message, 1, media.DefaultHistoryLimit, audioExts)
 	if err != nil {
 		return err
 	}
 
-	if updateErr := fp.Update(fmt.Sprintf("Mangling `%s` (%s)…", filenameFromURL(url), version)); updateErr != nil {
+	if updateErr := fp.Update(fmt.Sprintf("Mangling `%s` (%s)…", inputs[0].Filename, version)); updateErr != nil {
 		slog.Warn("failed to update poll message: ", updateErr)
 	}
 
-	path, err := downloadAudioFile(url)
+	path, cleanup, err := media.Download(inputs[0])
 	if err != nil {
 		return fmt.Errorf("failed to download audio file: %w", err)
 	}
-	defer os.Remove(path)
+	defer cleanup()
 
 	timestamp := time.Now().Unix()
 	outFile := fmt.Sprintf("scodi2-%s-%d.flac", version, timestamp)

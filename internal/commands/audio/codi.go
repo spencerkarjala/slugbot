@@ -10,6 +10,7 @@ import (
 	"slugbot/internal/commands/traits"
 	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
+	"slugbot/internal/media"
 )
 
 type CodiCommand struct {
@@ -31,10 +32,6 @@ func (c *CodiCommand) Validate() error {
 	return nil
 }
 
-func (c *CodiCommand) collectWavURLs() (string, string, error) {
-	return collectTwoAudioURLs(c.Session, c.Message)
-}
-
 func (cmd *CodiCommand) Apply() error {
 	if err := cmd.Validate(); err != nil {
 		return fmt.Errorf("validation failed: %w", err)
@@ -48,27 +45,27 @@ func (cmd *CodiCommand) Apply() error {
 
 	progressFile := fp.FilePath
 
-	urlA, urlB, err := cmd.collectWavURLs()
+	inputs, err := audioInputs(cmd.Session, cmd.Message, 2, media.DefaultHistoryLimit, audioExts)
 	if err != nil {
 		return err
 	}
 
-	nameA, nameB := filenameFromURL(urlA), filenameFromURL(urlB)
+	nameA, nameB := inputs[0].Filename, inputs[1].Filename
 	if updateErr := fp.Update(fmt.Sprintf("Merging `%s` and `%s`…", nameA, nameB)); updateErr != nil {
 		slog.Warn("failed to update poll message with filenames: ", updateErr)
 	}
 
-	pathA, err := downloadAudioFile(urlA)
+	pathA, cleanupA, err := media.Download(inputs[0])
 	if err != nil {
 		return fmt.Errorf("failed to download first audio file: %w", err)
 	}
-	defer os.Remove(pathA)
+	defer cleanupA()
 
-	pathB, err := downloadAudioFile(urlB)
+	pathB, cleanupB, err := media.Download(inputs[1])
 	if err != nil {
 		return fmt.Errorf("failed to download second audio file: %w", err)
 	}
-	defer os.Remove(pathB)
+	defer cleanupB()
 
 	timestamp := time.Now().Unix()
 	outFile := fmt.Sprintf("scodi-%d.flac", timestamp)

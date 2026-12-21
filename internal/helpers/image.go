@@ -2,11 +2,9 @@ package helpers
 
 import (
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 
-	"github.com/bwmarrin/discordgo"
+	"slugbot/internal/media"
 )
 
 func GetMimeTypeFromURL(url string) (string, error) {
@@ -80,58 +78,9 @@ func DownloadImage(imageURL string) (string, error) {
 		return "", fmt.Errorf("coudn't determine file extension: %w", err)
 	}
 
-	tmpFile, err := os.CreateTemp("", fmt.Sprintf("in-*.%s", fileExtension))
-	if err != nil {
-		return "", fmt.Errorf("failed to create temp file: %w", err)
-	}
-	defer tmpFile.Close()
-
-	resp, err := http.Get(imageURL)
-	if err != nil {
-		return "", fmt.Errorf("failed to download image: %w", err)
-	}
-	defer resp.Body.Close()
-
-	_, err = io.Copy(tmpFile, resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to copy image content: %w", err)
-	}
-
-	return tmpFile.Name(), nil
-}
-
-func PrepareImageFiles(session *discordgo.Session, msg *discordgo.MessageCreate) (inputPath string, outputPath string, cleanup func(), err error) {
-	imageURL, err := GetImageReference(session, msg)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("error getting image reference: %w", err)
-	}
-	fmt.Println("Got image URL at: ", imageURL)
-	mimeType, _ := GetMimeTypeFromURL(imageURL)
-	fmt.Println("Image URL had MIME type: ", mimeType)
-
-	tmpIn, err := DownloadImage(imageURL)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("error downloading image: %w", err)
-	}
-	fmt.Println("Created temp infile at: ", tmpIn)
-
-	fileExtension, err := GetFileExtensionFromURL(imageURL)
-	if err != nil {
-		return "", "", nil, fmt.Errorf("coudn't determine file extension: %w", err)
-	}
-
-	tmpOut, err := os.CreateTemp("", fmt.Sprintf("out-*.%s", fileExtension))
-	if err != nil {
-		os.Remove(tmpIn)
-		return "", "", nil, fmt.Errorf("error creating output file: %w", err)
-	}
-	tmpOut.Close()
-	fmt.Println("Created temp outfile at: ", tmpOut.Name())
-
-	cleanup = func() {
-		os.Remove(tmpIn)
-		os.Remove(tmpOut.Name())
-	}
-
-	return tmpIn, tmpOut.Name(), cleanup, nil
+	filename := "image." + fileExtension
+	file, _, err := media.Download(media.Candidate{
+		URL: imageURL, Filename: filename, Kind: media.Classify(imageURL, "", filename), Source: media.SourceLink,
+	})
+	return file, err
 }

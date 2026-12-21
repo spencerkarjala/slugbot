@@ -9,6 +9,7 @@ import (
 
 	"slugbot/internal/commands"
 	"slugbot/internal/io/slog"
+	"slugbot/internal/media"
 )
 
 // LimitCommand applies the Python limiter to a WAV and re-uploads it.
@@ -34,48 +35,17 @@ func (c *LimitCommand) Apply() error {
 		return fmt.Errorf("validation failed: %w", err)
 	}
 
-	// 1) find source audio URL
-	var srcURL string
-	if urls := audioURLs(c.Message.Attachments); len(urls) > 0 {
-		srcURL = urls[0]
+	inputs, err := audioInputs(c.Session, c.Message, 1, media.DefaultHistoryLimit, audioExts)
+	if err != nil {
+		return err
 	}
-	if srcURL == "" && c.Message.MessageReference != nil {
-		ref, err := c.Session.ChannelMessage(
-			c.Message.ChannelID,
-			c.Message.MessageReference.MessageID,
-		)
-		if err == nil {
-			if urls := audioURLs(ref.Attachments); len(urls) > 0 {
-				srcURL = urls[0]
-			}
-		}
-	}
-	if srcURL == "" && c.Message.MessageReference == nil {
-		msgs, err := c.Session.ChannelMessages(c.Message.ChannelID, 50, c.Message.ID, "", "")
-		if err == nil {
-			for _, m := range msgs {
-				if m.ID == c.Message.ID {
-					continue
-				}
-				if urls := audioURLs(m.Attachments); len(urls) > 0 {
-					srcURL = urls[0]
-					break
-				}
-			}
-		}
-	}
-	if srcURL == "" {
-		return c.Reply("No .wav/.mp3/.flac found to limit")
-	}
-
-	// 2) download to temp file
-	tmpIn, err := downloadAudioFile(srcURL)
+	tmpIn, cleanup, err := media.Download(inputs[0])
 	if err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
-	defer os.Remove(tmpIn)
+	defer cleanup()
 
-	// 3) run limiter script
+	// Run the limiter.
 	py_path := filepath.Join(".conda", "general-dsp", "bin", "python")
 	outFile := fmt.Sprintf("slimit-%d.flac", time.Now().Unix())
 	cmd := exec.Command(
@@ -90,7 +60,6 @@ func (c *LimitCommand) Apply() error {
 	}
 	defer os.Remove(outFile)
 
-	// 4) open & send
 	if err := c.ReplyFile(outFile, outFile); err != nil {
 		return fmt.Errorf("send failed: %w", err)
 	}
