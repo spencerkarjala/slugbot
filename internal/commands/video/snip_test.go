@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"slugbot/internal/commands"
+	"slugbot/internal/media/links"
 )
 
 func TestSnipArguments(t *testing.T) {
@@ -22,24 +23,18 @@ func TestSnipArguments(t *testing.T) {
 	const link = "www.youtube.com/watch?v=1xXu9hFwv4M&t=308s"
 	for _, args := range []string{"5:08 5:30 " + link, "<" + link + "> 308 330", "00:05:08 00:05:30 " + link} {
 		cmd.Message.Content = ".sim snip " + args
-		clip, src, err := cmd.parse()
+		clip, err := cmd.parse()
 		require.NoError(t, err)
-		require.Equal(t, clipRange{308 * time.Second, 330 * time.Second}, clip)
-		require.Equal(t, "1xXu9hFwv4M", src.youtubeID)
+		require.Equal(t, links.Clip{Start: 308 * time.Second, End: 330 * time.Second}, clip)
+		src, err := findVideo(&cmd.Command, false)
+		require.NoError(t, err)
+		require.Equal(t, "1xXu9hFwv4M", src.YouTubeID)
 	}
 	for _, args := range []string{"", "1", "2 2", "3 2", "-1 0", "1:60 2:30", "1 2:90:30", "NaN 3",
 		"1 2 bad", "1 2 file:///a.mp4", "1 2 3 4", "--help"} {
 		cmd.Message.Content = ".sim snip " + args
 		require.EqualError(t, cmd.Validate(), "Usage: `.sim snip <start> <end> [url]`", args)
 	}
-}
-
-func TestVideoAddress(t *testing.T) {
-	for _, addr := range []string{"127.0.0.1:80", "[::1]:80", "169.254.169.254:80", "10.0.0.1:443",
-		"[::ffff:192.168.0.1]:80", "[fc00::1]:80", "100.64.0.1:443"} {
-		require.Error(t, checkVideoAddress("tcp", addr, nil), addr)
-	}
-	require.NoError(t, checkVideoAddress("tcp", "1.1.1.1:443", nil))
 }
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -59,23 +54,23 @@ func TestFindSnipVideo(t *testing.T) {
 	})
 	src, err := findVideo(cmd, false)
 	require.NoError(t, err)
-	require.Equal(t, link, src.url)
+	require.Equal(t, link, src.URL)
 	src, err = findVideo(cmd, true)
 	require.NoError(t, err)
-	require.Equal(t, "aB_12345-67", src.youtubeID)
+	require.Equal(t, "aB_12345-67", src.YouTubeID)
 
 	msg.MessageReference = &discordgo.MessageReference{MessageID: "9"}
 	msg.ReferencedMessage = &discordgo.Message{Attachments: []*discordgo.MessageAttachment{{URL: link}}}
 	src, err = findVideo(cmd, false)
 	require.NoError(t, err)
-	require.Equal(t, link, src.url)
+	require.Equal(t, link, src.URL)
 	msg.Attachments = []*discordgo.MessageAttachment{{URL: "https://cdn.example.org/attached.mp4"}}
 	src, err = findVideo(cmd, false)
 	require.NoError(t, err)
-	require.Equal(t, msg.Attachments[0].URL, src.url)
+	require.Equal(t, msg.Attachments[0].URL, src.URL)
 }
 
-func TestSnipDirectLink(t *testing.T) {
+func TestSnipAttachment(t *testing.T) {
 	for _, tool := range []string{"ffmpeg", "ffprobe"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s required", tool)
@@ -88,9 +83,9 @@ func TestSnipDirectLink(t *testing.T) {
 		"color=red:s=64x48:r=20:d=1[r];color=blue:s=64x48:r=20:d=2[b];[r][b]concat=n=2:v=1:a=0",
 		"-f", "lavfi", "-i", "sine=duration=3", "-c:v", "libx264", "-sc_threshold", "0", "-c:a", "aac", input).Run())
 	const link = "https://cdn.example.org/movie.mp4?signature=a%2Bb+c"
-	old := videoClient
-	t.Cleanup(func() { videoClient = old })
-	videoClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+	old := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = old })
+	http.DefaultClient = &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, link, r.URL.String())
 		f, err := os.Open(input)
 		require.NoError(t, err)
@@ -113,7 +108,8 @@ func TestSnipDirectLink(t *testing.T) {
 	cmd := &SnipCommand{}
 	cmd.Session = s
 	cmd.Message = &discordgo.MessageCreate{Message: &discordgo.Message{
-		ID: "10", ChannelID: "2", Content: ".sim snip 0:01.25 2.25 <" + link + ">",
+		ID: "10", ChannelID: "2", Content: ".sim snip 0:01.25 2.25",
+		Attachments:       []*discordgo.MessageAttachment{{URL: link}},
 		MessageReference:  &discordgo.MessageReference{MessageID: "9"},
 		ReferencedMessage: &discordgo.Message{Content: "https://example.org/other.mp4"},
 	}}
@@ -125,5 +121,5 @@ func TestSnipDirectLink(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, frame, 64*48*3)
 	require.True(t, frame[0] < 16 && frame[1] < 16 && frame[2] > 240, "expected a blue frame")
-	require.ErrorContains(t, prepareMP4(t.Context(), input, output, 1<<20, &clipRange{5 * time.Second, 6 * time.Second}), "outside")
+	require.ErrorContains(t, prepareMP4(t.Context(), input, output, 1<<20, &links.Clip{Start: 5 * time.Second, End: 6 * time.Second}), "outside")
 }

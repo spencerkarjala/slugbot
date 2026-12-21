@@ -14,6 +14,8 @@ const (
 	KindGif
 	KindVideo
 	KindAudio
+	KindYouTube
+	KindVideoLink
 )
 
 func (k Kind) String() string {
@@ -26,6 +28,10 @@ func (k Kind) String() string {
 		return "video"
 	case KindAudio:
 		return "audio"
+	case KindYouTube:
+		return "YouTube video"
+	case KindVideoLink:
+		return "video link"
 	}
 	return "unknown"
 }

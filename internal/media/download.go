@@ -1,15 +1,28 @@
 package media
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+
+	"slugbot/internal/media/links"
 )
 
 func Download(c Candidate) (path string, cleanup func(), err error) {
+	return DownloadContext(context.Background(), c, 0)
+}
+
+var linkClient = links.NewClient()
+
+// DownloadContext fetches a media file. A positive limit caps the downloaded bytes.
+func DownloadContext(ctx context.Context, c Candidate, limit int64) (path string, cleanup func(), err error) {
+	if c.Kind == KindYouTube {
+		return "", nil, fmt.Errorf("YouTube requires a stream download")
+	}
 	ext := extOf(c.URL, c.Filename)
 	if classifyByExt(ext) == KindUnknown {
 		kind := c.Kind
@@ -21,7 +34,11 @@ func Download(c Candidate) (path string, cleanup func(), err error) {
 	if c.Kind == KindImage || (c.Kind == KindGif && !c.videoBackedGIF) {
 		c.URL = animatedProxyURL(c.URL)
 	}
-	return downloadFile(c.URL, ext)
+	client := http.DefaultClient
+	if c.Source == SourceLink || (c.Kind == KindVideo && c.Source != SourceAttachment) {
+		client = linkClient
+	}
+	return downloadFile(ctx, client, c.URL, ext, limit)
 }
 
 // Discord's image proxy returns the first frame of animated WebPs by default.
@@ -47,31 +64,44 @@ func animatedProxyURL(raw string) string {
 	return u.String()
 }
 
-func downloadFile(rawURL, ext string) (path string, cleanup func(), err error) {
+func downloadFile(ctx context.Context, client *http.Client, rawURL, ext string, limit int64) (path string, cleanup func(), err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil || req.URL.User != nil {
+		return "", nil, fmt.Errorf("invalid media URL")
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to download media")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", nil, fmt.Errorf("failed to download media: HTTP %d", resp.StatusCode)
+	}
+	body := io.Reader(resp.Body)
+	if limit > 0 {
+		if resp.ContentLength > limit {
+			return "", nil, fmt.Errorf("media exceeds the %d MiB download limit", limit>>20)
+		}
+		body = io.LimitReader(body, limit+1)
+	}
 	tmp, err := os.CreateTemp("", "media-in-*"+ext)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create temp file: %w", err)
 	}
-	defer tmp.Close()
-
-	resp, err := http.Get(rawURL)
+	remove := func() { os.Remove(tmp.Name()) }
+	n, err := io.Copy(tmp, body)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
-		os.Remove(tmp.Name())
-		return "", nil, fmt.Errorf("failed to download media: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		os.Remove(tmp.Name())
-		return "", nil, fmt.Errorf("failed to download media: HTTP %d", resp.StatusCode)
-	}
-
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		os.Remove(tmp.Name())
+		remove()
 		return "", nil, fmt.Errorf("failed to save media: %w", err)
 	}
-
-	p := tmp.Name()
-	return p, func() { os.Remove(p) }, nil
+	if limit > 0 && n > limit {
+		remove()
+		return "", nil, fmt.Errorf("media exceeds the %d MiB download limit", limit>>20)
+	}
+	return tmp.Name(), remove, nil
 }
 
 func MakeTempOutput(k Kind, hint string) (path string, cleanup func(), err error) {

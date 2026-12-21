@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/bwmarrin/discordgo"
+
+	"slugbot/internal/media/links"
 )
 
 func walkMessage(msg *discordgo.Message) []Candidate {
@@ -14,6 +16,11 @@ func walkMessage(msg *discordgo.Message) []Candidate {
 	var embeds, out []Candidate
 	for _, embed := range msg.Embeds {
 		embeds = append(embeds, candidatesFromEmbed(embed)...)
+	}
+	for _, raw := range links.URLs(msg.Content) {
+		if c := VideoLink(raw); c.Kind != KindUnknown {
+			out = append(out, c)
+		}
 	}
 	for _, att := range msg.Attachments {
 		if att == nil || att.URL == "" {
@@ -62,6 +69,15 @@ func isTenorURL(raw string) bool {
 func candidatesFromEmbed(embed *discordgo.MessageEmbed) []Candidate {
 	if embed == nil {
 		return nil
+	}
+	// A YouTube player URL is a page, not a downloadable video stream.
+	if link := VideoLink(embed.URL); link.Kind == KindYouTube {
+		return []Candidate{link}
+	}
+	if embed.Video != nil {
+		if link := VideoLink(embed.Video.URL); link.Kind == KindYouTube {
+			return []Candidate{link}
+		}
 	}
 	var out []Candidate
 	add := func(u string, fallback Kind) {
@@ -157,12 +173,18 @@ func candidatesFromComponent(component discordgo.MessageComponent) []Candidate {
 	return out
 }
 
-// VideoURL returns the first video in the message's attachments, embeds or components.
-func VideoURL(msg *discordgo.Message) string {
-	for _, candidate := range walkMessage(msg) {
-		if candidate.Kind == KindVideo {
-			return candidate.URL
-		}
+// VideoLink classifies external URLs separately from Discord media. Commands
+// opt in to these kinds explicitly, so an ordinary visual edit never runs yt-dlp.
+func VideoLink(raw string) Candidate {
+	u := links.Parse(raw)
+	if u == nil {
+		return Candidate{}
 	}
-	return ""
+	if id := links.YouTubeID(u); id != "" {
+		return Candidate{Kind: KindYouTube, Source: SourceLink, URL: u.String(), YouTubeID: id}
+	}
+	if Classify(u.String(), "", "") == KindVideo {
+		return Candidate{Kind: KindVideoLink, Source: SourceLink, URL: u.String()}
+	}
+	return Candidate{}
 }

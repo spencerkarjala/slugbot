@@ -6,37 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/bwmarrin/discordgo"
 	"github.com/stretchr/testify/require"
 )
-
-func TestVideoID(t *testing.T) {
-	require.Equal(t, "1xXu9hFwv4M", parseVideoID("www.youtube.com/watch?v=1xXu9hFwv4M&t=308s"))
-	const id = "aB_12345-67"
-	for _, content := range []string{
-		"watch www.youtube.com/watch?v=" + id + "&t=308s",
-		"youtu.be/" + id,
-		"see [this](https://m.youtube.com/shorts/" + id + "?si=xyz)",
-		"https://example.com/ and https://music.youtube.com/watch?v=" + id + ".",
-		"||https://youtube.com/live/" + id + "||",
-	} {
-		require.Equal(t, id, videoID(&discordgo.Message{Content: content}), content)
-	}
-	require.Equal(t, id, videoID(&discordgo.Message{Embeds: []*discordgo.MessageEmbed{
-		{URL: "https://www.youtube.com/watch?v=" + id},
-	}}))
-	for _, content := range []string{
-		"https://youtube.com/playlist?list=" + id,
-		"https://youtube.com@other.example/watch?v=" + id,
-		"https://notyoutube.com/watch?v=" + id,
-		"other.youtube.com/watch?v=" + id,
-		"ftp://youtube.com/watch?v=" + id,
-		"https://youtu.be/" + id + "9",
-		"https://youtu.be/not-a-video/path",
-	} {
-		require.Empty(t, videoID(&discordgo.Message{Content: content}), content)
-	}
-}
 
 func TestPrepareMP4FitsLimit(t *testing.T) {
 	for _, tool := range []string{"ffmpeg", "ffprobe"} {

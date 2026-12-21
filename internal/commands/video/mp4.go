@@ -7,56 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"strings"
-	"time"
 
-	"slugbot/internal/io/slog"
+	"slugbot/internal/media/links"
 )
-
-func downloadYouTube(ctx context.Context, dir, id string, clip *clipRange) (string, error) {
-	args := []string{
-		"--ignore-config", "--js-runtimes", "node", "--no-playlist",
-		"--abort-on-unavailable-fragments", "-S", "res:720,vcodec:h264,acodec:aac",
-		"--no-simulate", "--print", "after_move:filepath", "-o", "source.%(ext)s",
-	}
-	if clip == nil {
-		args = append(args, "--match-filters", "!is_live & duration <= 1200", "--max-filesize", "200M")
-	} else {
-		if clip.end-clip.start > 20*time.Minute {
-			return "", errors.New("YouTube clips are limited to 20 minutes")
-		}
-		// Limit the section, not the source video. Force keyframes so the clip
-		// starts at the requested time even between source keyframes.
-		args = append(args, "--match-filters", "!is_live & duration > "+seconds(clip.start),
-			"--download-sections", "*"+seconds(clip.start)+"-"+seconds(clip.end), "--force-keyframes-at-cuts")
-	}
-	args = append(args, "--", "https://www.youtube.com/watch?v="+id)
-	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			return "", errors.New("the YouTube download timed out")
-		}
-		if errors.Is(err, exec.ErrNotFound) {
-			return "", errors.New("yt-dlp isn't installed on the bot")
-		}
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			slog.Warn("yt-dlp: ", string(exit.Stderr))
-		}
-		return "", errors.New("couldn't download that YouTube video. Try a public, non-live video")
-	}
-	// yt-dlp exits successfully without a file when a filter skips the video.
-	path := strings.TrimSpace(string(out))
-	if _, err := os.Stat(path); err != nil {
-		if clip != nil {
-			return "", errors.New("video is live or the start time is outside the video")
-		}
-		return "", errors.New("try a non-live video up to 20 minutes long and under 200 MiB")
-	}
-	return path, nil
-}
 
 type videoInfo struct {
 	Format struct {
@@ -69,7 +22,7 @@ type videoInfo struct {
 	}
 }
 
-func prepareMP4(ctx context.Context, source, output string, limit int64, clip *clipRange) error {
+func prepareMP4(ctx context.Context, source, output string, limit int64, clip *links.Clip) error {
 	// Treat downloads as local media files. Never follow references in playlists.
 	input := []string{"-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,avi,flv,mpeg,mpegts"}
 	probe := []string{"-v", "error", "-of", "json", "-show_entries", "format=duration,size:stream=codec_name,pix_fmt"}
@@ -92,16 +45,16 @@ func prepareMP4(ctx context.Context, source, output string, limit int64, clip *c
 	args := []string{"-nostdin", "-v", "error", "-y", "-abort_on", "empty_output_stream"}
 	duration := info.Format.Duration
 	if clip != nil {
-		if clip.start.Seconds() >= duration {
+		if clip.Start.Seconds() >= duration {
 			return errors.New("start time is outside the video")
 		}
-		args = append(args, "-ss", seconds(clip.start))
+		args = append(args, "-ss", links.Seconds(clip.Start))
 	}
 	args = append(args, input...)
 	args = append(args, "-i", source, "-map", "0:v:0", "-map", "0:a:0?")
 	if clip != nil {
-		duration = min(duration, clip.end.Seconds()) - clip.start.Seconds()
-		args = append(args, "-t", seconds(clip.end-clip.start))
+		duration = min(duration, clip.End.Seconds()) - clip.Start.Seconds()
+		args = append(args, "-t", links.Seconds(clip.End-clip.Start))
 	}
 	if copyStreams {
 		args = append(args, "-c", "copy")

@@ -6,14 +6,16 @@ const (
 	SourceAttachment Source = iota
 	SourceEmbed
 	SourceComponent
+	SourceLink
 )
 
 type Candidate struct {
-	Kind     Kind
-	URL      string
-	MIME     string
-	Filename string
-	Source   Source
+	Kind      Kind
+	URL       string
+	MIME      string
+	Filename  string
+	Source    Source
+	YouTubeID string
 	// A Discord GIFV animation whose source is a video but whose reply is an animated image.
 	videoBackedGIF bool
 }
