@@ -45,6 +45,7 @@ func TestMagikCommand(t *testing.T) {
 		return out
 	}
 	require.Equal(t, warp(".sim magik"), warp(".sim magik -scale 2.0"))
+	require.Equal(t, warp(".sim magik"), warp(".sim magik -tr"))
 	require.NotEqual(t, warp(".sim magik -scale 1"), warp(".sim magik -scale 10"))
 	warp(".sim magik -scale 4.5")
 
@@ -110,13 +111,15 @@ func TestMagikReplyToTenorGIF(t *testing.T) {
 	clip, err := os.ReadFile(path)
 	require.NoError(t, err)
 	// The same bytes uploaded as a video must stay a video, with the original audio.
-	video := runImageCommand(t, ".sim magik", "source.mp4", "processed.mp4", clip)
 	edited := filepath.Join(t.TempDir(), "edited.mp4")
-	require.NoError(t, os.WriteFile(edited, video, 0600))
-	probe, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name,duration", "-of", "csv=p=0", edited).Output()
-	require.NoError(t, err)
-	require.Contains(t, string(probe), "h264,0.800000")
-	require.Contains(t, strings.ToLower(string(probe)), "aac")
+	for _, command := range []string{".sim magik", ".sim magik -3d", ".sim magik -tr", ".sim magik -ssm"} {
+		video := runImageCommand(t, command, "source.mp4", "processed.mp4", clip)
+		require.NoError(t, os.WriteFile(edited, video, 0600))
+		probe, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name,duration", "-of", "csv=p=0", edited).Output()
+		require.NoError(t, err)
+		require.Contains(t, string(probe), "h264,0.800000")
+		require.Contains(t, strings.ToLower(string(probe)), "aac")
+	}
 	const videoURL = "https://media.tenor.com/example/tenor.mp4?token=a%2Bb+c"
 	const posterURL = "https://media.tenor.com/example/preview.gif"
 	var poster bytes.Buffer
@@ -222,8 +225,49 @@ func checkWebP(t *testing.T, data []byte, width, height, loops int, durations []
 	}
 }
 
+func TestTemporalMagikModes(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s required for animated magik", tool)
+		}
+	}
+	t.Setenv("SLUGBOT_MAGIK_CUDA_DIR", t.TempDir())
+	// Cross a 3D window boundary, with a changing pattern and unequal delays.
+	palette := color.Palette{color.Black, color.White, color.RGBA{R: 200, A: 255}}
+	fixture := gif.GIF{LoopCount: 2}
+	var delays []float64
+	for i := range 35 {
+		frame := image.NewPaletted(image.Rect(0, 0, 39, 27), palette)
+		for y := range 27 {
+			for x := range 39 {
+				frame.SetColorIndex(x, y, uint8(((x+i)/4+(y+i)/6+x*y/17)%3))
+			}
+		}
+		fixture.Image = append(fixture.Image, frame)
+		fixture.Delay = append(fixture.Delay, 4+i%3)
+		delays = append(delays, float64(4+i%3)/100)
+	}
+	var input bytes.Buffer
+	require.NoError(t, gif.EncodeAll(&input, &fixture))
+	run := func(flags string) []byte {
+		t.Helper()
+		out := runImageCommand(t, ".sim magik "+flags, "input.gif", "processed.webp", input.Bytes())
+		checkWebP(t, out, 39, 27, 3, delays)
+		return out
+	}
+	tr, shared, surface := run("-tr"), run("-ssm"), run("-3d")
+	require.False(t, bytes.Equal(tr, shared))
+	require.False(t, bytes.Equal(tr, surface))
+	require.False(t, bytes.Equal(shared, surface))
+	require.Equal(t, tr, run("--scale 2 --tr"))
+	require.False(t, bytes.Equal(tr, run("-tr -scale 6")))
+}
+
 func TestMagikRejectsInvalidOptions(t *testing.T) {
-	for _, args := range []string{"-scale", "-scale 0.9", "-scale 10.1", "-scale NaN", "-scale Inf", "-size 5", "-scale 2 extra"} {
+	for _, args := range []string{
+		"-scale", "-scale 0.9", "-scale 10.1", "-scale NaN", "-scale Inf", "-size 5", "-scale 2 extra",
+		"-tr -ssm", "-3d --tr", "-ssm -3d", "-tr -tr", "-scale 1 -scale 2", "-tr -scale", "-3d 1",
+	} {
 		command := commandHandlers["magik"]()
 		command.SetContext(commands.Command{Session: &discordgo.Session{}, Message: &discordgo.MessageCreate{
 			Message: &discordgo.Message{Content: ".sim magik " + args},

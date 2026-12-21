@@ -13,6 +13,7 @@ import (
 	"slugbot/internal/commands"
 	"slugbot/internal/cuda"
 	"slugbot/internal/io/slog"
+	"slugbot/internal/magik"
 	"slugbot/internal/media"
 )
 
@@ -21,42 +22,63 @@ type MagikCommand struct {
 }
 
 func (c *MagikCommand) Usage() string {
-	return "Usage: `.sim magik [-scale <1–10>]`\nScale controls the seam-carving strength (default 2.0)."
+	return "Usage: `.sim magik [-scale <1–10>] [-tr | -ssm | -3d]`\n" +
+		"Scale controls seam-carving strength (default 2.0). For animations, choose at most one mode.\n" +
+		"`-tr` favors the previous frame’s seams. `-ssm` uses one shared seam map. `-3d` links seams across neighboring frames."
 }
 
-func (c *MagikCommand) scale() (float64, error) {
+func (c *MagikCommand) options() (float64, magik.Mode, error) {
 	if c.Session == nil || c.Message == nil || c.Message.Message == nil {
-		return 0, errors.New("invalid session or message")
+		return 0, "", errors.New("invalid session or message")
 	}
 	args := strings.Fields(c.Message.Content)
 	if len(args) < 2 || args[0] != ".sim" || args[1] != "magik" {
-		return 0, errors.New(c.Usage())
+		return 0, "", errors.New(c.Usage())
 	}
-	if len(args) == 2 {
-		return 2.0, nil
+	scale := 2.0
+	var mode magik.Mode
+	var seenScale bool
+	for i := 2; i < len(args); i++ {
+		switch args[i] {
+		case "-scale", "--scale":
+			i++
+			if seenScale || i == len(args) {
+				return 0, "", errors.New(c.Usage())
+			}
+			value, err := strconv.ParseFloat(args[i], 64)
+			if err != nil || math.IsNaN(value) || value < 1 || value > 10 {
+				return 0, "", errors.New(c.Usage())
+			}
+			scale, seenScale = value, true
+		case "-tr", "--tr", "-ssm", "--ssm", "-3d", "--3d":
+			if mode != "" {
+				return 0, "", errors.New(c.Usage())
+			}
+			mode = magik.Mode(strings.TrimLeft(args[i], "-"))
+		default:
+			return 0, "", errors.New(c.Usage())
+		}
 	}
-	if len(args) != 4 || (args[2] != "-scale" && args[2] != "--scale") {
-		return 0, errors.New(c.Usage())
-	}
-	scale, err := strconv.ParseFloat(args[3], 64)
-	if err != nil || math.IsNaN(scale) || scale < 1 || scale > 10 {
-		return 0, errors.New(c.Usage())
-	}
-	return scale, nil
+	return scale, mode, nil
 }
 
 func (c *MagikCommand) Validate() error {
-	_, err := c.scale()
+	_, _, err := c.options()
 	return err
 }
 
 func (c *MagikCommand) Apply() error {
-	scale, err := c.scale()
+	scale, mode, err := c.options()
 	if err != nil {
 		return err
 	}
 	return applyVisual(&c.Command, "magik", func(f *media.VideoFile) (*media.FrameData, error) {
-		return magik(f, scale)
+		if mode != "" && f.Kind != media.KindImage {
+			return nil, f.EditRGBA(func(s *media.RGBAFrames) error {
+				return magik.Carve(s, scale, mode)
+			})
+		}
+		return independentMagik(f, scale)
 	})
 }
 
@@ -67,7 +89,7 @@ func magikCPUArgs(scale float64) []string {
 	return []string{"-set", "option:magik-original-size", "%wx%h!", "-resize", "800x800>", "-liquid-rescale", shrink, "-liquid-rescale", grow, "-resize", "%[option:magik-original-size]"}
 }
 
-func magik(f *media.VideoFile, scale float64) (*media.FrameData, error) {
+func independentMagik(f *media.VideoFile, scale float64) (*media.FrameData, error) {
 	native, err := cuda.OpenMagik()
 	if f.Kind == media.KindImage {
 		if err == nil {

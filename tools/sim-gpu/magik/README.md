@@ -2,6 +2,18 @@
 
 The bot calls `libsim_magik.so` in process. It bounds the working image to 800 pixels per side, carves seams in batches, and resizes each result to the input dimensions on the GPU. One CUDA block carves each frame. The standalone RGBA library has no ImageMagick dependency.
 
+## Temporal modes
+
+Plain `.sim magik` carves each frame independently. For animated images and videos, choose one of the following flags. Each works with `-scale` in either order, for example `.sim magik -tr -scale 4`. Stills keep the usual effect.
+
+| Command | How the distortion moves |
+| --- | --- |
+| `.sim magik -tr` | Temporal regularization favors the previous frame's seam but lets it move when the image changes. |
+| `.sim magik -ssm` | A shared seam map computed from the clip's mean brightness keeps the warp fixed across all frames. |
+| `.sim magik -3d` | Connected seam surfaces can move by one grid column per frame. A forward pass and a backward refinement approximate the joint optimization in windows of 32 frames. The last surface positions constrain the next window. |
+
+These modes run on the CPU in `internal/magik` and require no CUDA rebuild. They plan the same shrink and grow stages on a grid with a longest side of at most 224 cells. The renderer interpolates the resulting coordinates and samples full-resolution color from each frame separately. It uses one extra RGBA frame of scratch space. The timing, loop count, and video audio go through the usual media encoder.
+
 ## Build
 
 From the repository root, build for the installed GPU and CUDA host compiler:
