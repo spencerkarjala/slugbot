@@ -86,8 +86,13 @@ func animationFormat(path string) string {
 
 func (v *VideoFile) decodeCommand(outputs string) *exec.Cmd {
 	args := []string{"-nostdin", "-v", "error", "-y"}
-	if v.nativeAnimation == "gif" {
+	switch v.nativeAnimation {
+	case "gif":
 		args = append(args, "-min_delay", "0")
+	case "webp":
+		// FFmpeg's threaded animated WebP decoder can silently produce
+		// green blocks. Limit the input decoder only, before -i.
+		args = append(args, "-threads", "1")
 	}
 	args = append(args, "-i", v.Path, "-map", "0:v:0", "-c:v", "pam", "-pix_fmt", "rgba", "-fps_mode", "passthrough", "-enc_time_base", "1:1000000", "-f", "tee", outputs)
 	return exec.Command("ffmpeg", args...)
