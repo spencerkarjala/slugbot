@@ -18,6 +18,7 @@ import (
 	"slugbot/internal/commands/debug"
 	"slugbot/internal/commands/image"
 	"slugbot/internal/commands/macro"
+	"slugbot/internal/commands/video"
 	"slugbot/internal/exec"
 	"slugbot/internal/io/slog"
 	"slugbot/internal/users"
@@ -41,6 +42,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	"slide":        func() commands.CommandHandler { return &image.SlideCommand{} },
 	"spin":         func() commands.CommandHandler { return &image.SpinCommand{} },
 	"frametime":    func() commands.CommandHandler { return &image.FrametimeCommand{} },
+	"download":     func() commands.CommandHandler { return &video.DownloadCommand{} },
 	".saudio":      func() commands.CommandHandler { return &audio.StableAudioCommand{} },
 	".saudio3":     func() commands.CommandHandler { return &audio.StableAudio3Command{} },
 	"```saudio":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
