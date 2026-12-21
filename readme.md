@@ -1,8 +1,9 @@
 ## YouTube downloads
 
-Use `.sim download` to post the most recent YouTube video from the previous
-50 messages in the channel. Reply to a message with `.sim download` to select
-that message only.
+Use `.sim download <YouTube link>` to post that video as a playable MP4.
+A supplied link takes priority over a reply. Without a link, `.sim download`
+uses the message you replied to or, for a standalone command, the most recent
+YouTube video in the previous 50 messages.
 
 The bot needs a recent `yt-dlp`, `ffmpeg` with libx264 and AAC, and `ffprobe`
 on its PATH. For full YouTube format support, install yt-dlp with its EJS

@@ -24,24 +24,44 @@ type DownloadCommand struct {
 }
 
 func (c *DownloadCommand) Usage() string {
-	return fmt.Sprintf("`.sim download` posts a playable MP4. Reply to a YouTube video or use the latest one in the last %d messages.", media.DefaultHistoryLimit)
+	return fmt.Sprintf("`.sim download [YouTube link]` posts a playable MP4. Without a link, it uses the message you replied to or the latest YouTube video in the last %d messages.", media.DefaultHistoryLimit)
+}
+
+func (c *DownloadCommand) explicitVideoID() (string, error) {
+	args := strings.Fields(c.Message.Content)
+	if len(args) < 2 || len(args) > 3 || args[0] != ".sim" || args[1] != "download" {
+		return "", errors.New(c.Usage())
+	}
+	if len(args) == 2 {
+		return "", nil
+	}
+	// Discord lets users wrap links in angle brackets to suppress previews.
+	link := args[2]
+	if strings.HasPrefix(link, "<") && strings.HasSuffix(link, ">") {
+		link = link[1 : len(link)-1]
+	}
+	id := parseVideoID(link)
+	if id == "" {
+		return "", errors.New(c.Usage())
+	}
+	return id, nil
 }
 
 func (c *DownloadCommand) Validate() error {
-	args := strings.Fields(c.Message.Content)
-	if len(args) != 2 || args[0] != ".sim" || args[1] != "download" {
-		return errors.New(c.Usage())
-	}
-	return nil
+	_, err := c.explicitVideoID()
+	return err
 }
 
 func (c *DownloadCommand) Apply() error {
-	if err := c.Validate(); err != nil {
+	id, err := c.explicitVideoID()
+	if err != nil {
 		return c.Reply(err.Error())
 	}
-	id, err := c.findVideo()
-	if err != nil {
-		return err
+	if id == "" {
+		id, err = c.findVideo()
+		if err != nil {
+			return err
+		}
 	}
 
 	dir, err := os.MkdirTemp("", "sim-download-*")
