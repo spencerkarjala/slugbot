@@ -24,7 +24,7 @@ type DownloadCommand struct {
 }
 
 func (c *DownloadCommand) Usage() string {
-	return fmt.Sprintf("`.sim download [YouTube link]` posts a playable MP4. Without a link, it uses the message you replied to or the latest YouTube video in the last %d messages.", media.DefaultHistoryLimit)
+	return "Usage: `.sim download [url]`"
 }
 
 func (c *DownloadCommand) explicitVideoID() (string, error) {
@@ -124,7 +124,7 @@ func (c *DownloadCommand) findVideo() (string, error) {
 }
 
 var (
-	links     = regexp.MustCompile(`(?i)\bhttps?://[^\s<>"|)\]]+`)
+	links     = regexp.MustCompile(`(?i)\b(?:[a-z]+://|[\w.-]+\.[a-z]+/)[^\s<>"|)\]]+`)
 	youtubeID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 )
 
@@ -155,6 +155,9 @@ func videoID(m *discordgo.Message) string {
 
 // Only the ID is passed on. Drop playlist, tracking and playback parameters.
 func parseVideoID(link string) string {
+	if !strings.Contains(link, "://") {
+		link = "https://" + link
+	}
 	u, err := url.Parse(link)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
 		return ""

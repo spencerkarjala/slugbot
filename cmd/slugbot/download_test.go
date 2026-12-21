@@ -43,6 +43,7 @@ echo "$PWD/source.mkv"
 		body  string
 	}{
 		{name: "direct link skips history", link: "https://www.youtube.com/watch?v=aB_12345-67&list=pl"},
+		{name: "direct link without scheme", link: "www.youtube.com/watch?v=aB_12345-67&t=308s"},
 		{name: "direct link overrides reply", link: "<https://youtu.be/aB_12345-67?si=xyz>",
 			ref:   &discordgo.MessageReference{MessageID: "9"},
 			reply: &discordgo.Message{Content: "https://youtu.be/older000000"}},
@@ -114,7 +115,7 @@ func TestDownloadInvalidLinkDoesNotLookUpOtherVideos(t *testing.T) {
 	})
 	runCommand(s, &discordgo.Message{ID: "10", ChannelID: "2", Content: ".sim download https://example.com/watch?v=aB_12345-67",
 		Author: &discordgo.User{ID: "1"}, MessageReference: &discordgo.MessageReference{MessageID: "9"}}, false)
-	require.Equal(t, commandHandlers["download"]().Usage(), reply.Content)
+	require.Equal(t, "Usage: `.sim download [url]`", reply.Content)
 }
 
 func TestDownloadReplyWithoutVideoDoesNotUseHistory(t *testing.T) {
