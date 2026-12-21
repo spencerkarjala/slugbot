@@ -156,3 +156,13 @@ func candidatesFromComponent(component discordgo.MessageComponent) []Candidate {
 	}
 	return out
 }
+
+// VideoURL returns the first video in the message's attachments, embeds or components.
+func VideoURL(msg *discordgo.Message) string {
+	for _, candidate := range walkMessage(msg) {
+		if candidate.Kind == KindVideo {
+			return candidate.URL
+		}
+	}
+	return ""
+}

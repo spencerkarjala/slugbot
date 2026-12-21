@@ -118,6 +118,32 @@ func TestDownloadInvalidLinkDoesNotLookUpOtherVideos(t *testing.T) {
 	require.Equal(t, "Usage: `.sim download [url]`", reply.Content)
 }
 
+func TestSnipYouTubeSection(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s required", tool)
+		}
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	// Return an already-cut video shorter than the requested start time.
+	// Seeking a second time during upload would leave no frames.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "yt-dlp"), []byte(`#!/bin/sh
+set -eu
+case " $* " in
+  *" --download-sections *308-309 "*) ;;
+  *) exit 1 ;;
+esac
+for last do :; done
+test "$last" = "https://www.youtube.com/watch?v=aB_12345-67"
+ffmpeg -v error -f lavfi -i color=s=64x48:d=1 -c:v libx264 source.mp4
+echo "$PWD/source.mp4"
+`), 0700))
+	msg := &discordgo.Message{ID: "10", ChannelID: "2", Author: &discordgo.User{ID: "1"},
+		Content: ".sim snip 5:08 309 www.youtube.com/watch?v=aB_12345-67&t=10s"}
+	runImageMessage(t, msg, "", "snip.mp4", nil)
+}
+
 func TestDownloadReplyWithoutVideoDoesNotUseHistory(t *testing.T) {
 	s, err := discordgo.New("Bot test")
 	require.NoError(t, err)

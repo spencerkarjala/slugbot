@@ -43,6 +43,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	"spin":         func() commands.CommandHandler { return &image.SpinCommand{} },
 	"frametime":    func() commands.CommandHandler { return &image.FrametimeCommand{} },
 	"download":     func() commands.CommandHandler { return &video.DownloadCommand{} },
+	"snip":         func() commands.CommandHandler { return &video.SnipCommand{} },
 	".saudio":      func() commands.CommandHandler { return &audio.StableAudioCommand{} },
 	".saudio3":     func() commands.CommandHandler { return &audio.StableAudio3Command{} },
 	"```saudio":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },

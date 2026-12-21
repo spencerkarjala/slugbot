@@ -35,12 +35,7 @@ func (c *DownloadCommand) explicitVideoID() (string, error) {
 	if len(args) == 2 {
 		return "", nil
 	}
-	// Discord lets users wrap links in angle brackets to suppress previews.
-	link := args[2]
-	if strings.HasPrefix(link, "<") && strings.HasSuffix(link, ">") {
-		link = link[1 : len(link)-1]
-	}
-	id := parseVideoID(link)
+	id := parseVideoID(unwrapLink(args[2]))
 	if id == "" {
 		return "", errors.New(c.Usage())
 	}
@@ -57,8 +52,18 @@ func (c *DownloadCommand) Apply() error {
 	if err != nil {
 		return c.Reply(err.Error())
 	}
-	if id == "" {
-		id, err = c.findVideo()
+	return sendVideo(&c.Command, videoSource{youtubeID: id}, nil)
+}
+
+type videoSource struct {
+	youtubeID string
+	url       string
+}
+
+func sendVideo(c *commands.Command, src videoSource, clip *clipRange) error {
+	if src == (videoSource{}) {
+		var err error
+		src, err = findVideo(c, clip == nil)
 		if err != nil {
 			return err
 		}
@@ -71,17 +76,28 @@ func (c *DownloadCommand) Apply() error {
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	source, err := downloadYouTube(ctx, dir, id)
+	name := "snip.mp4"
+	if clip == nil {
+		name = src.youtubeID + ".mp4"
+	}
+	var source string
+	if src.youtubeID != "" {
+		source, err = downloadYouTube(ctx, dir, src.youtubeID, clip)
+		clip = nil // yt-dlp has already cut the requested section.
+	} else {
+		source = filepath.Join(dir, "source")
+		err = downloadVideoFile(ctx, src.url, source)
+	}
 	if err != nil {
 		return err
 	}
 
-	output := filepath.Join(dir, id+".mp4")
+	output := filepath.Join(dir, name)
 	upload := func(limit int64) error {
-		if err := prepareMP4(ctx, source, output, limit); err != nil {
+		if err := prepareMP4(ctx, source, output, limit, clip); err != nil {
 			return err
 		}
-		return c.ReplyFile(output, filepath.Base(output))
+		return c.ReplyFile(output, name)
 	}
 	limit := discord.UploadLimitBytes(c.Session, c.Message.GuildID)
 	err = upload(limit)
@@ -94,33 +110,47 @@ func (c *DownloadCommand) Apply() error {
 	return err
 }
 
-func (c *DownloadCommand) findVideo() (string, error) {
+func findVideo(c *commands.Command, youtubeOnly bool) (videoSource, error) {
 	msg := c.Message
+	label := "video"
+	if youtubeOnly {
+		label = "YouTube video"
+	} else if src := messageVideo(msg.Message, false); src != (videoSource{}) {
+		return src, nil
+	}
 	if ref := msg.MessageReference; ref != nil {
-		if id := videoID(msg.ReferencedMessage); id != "" {
-			return id, nil
+		if src := messageVideo(msg.ReferencedMessage, youtubeOnly); src != (videoSource{}) {
+			return src, nil
 		}
 		// Discord can omit the referenced message or send an incomplete embed.
 		reply, err := c.Session.ChannelMessage(msg.ChannelID, ref.MessageID)
 		if err != nil {
-			return "", errors.New("couldn't read the message you replied to")
+			return videoSource{}, errors.New("couldn't read the message you replied to")
 		}
-		if id := videoID(reply); id != "" {
-			return id, nil
+		if src := messageVideo(reply, youtubeOnly); src != (videoSource{}) {
+			return src, nil
 		}
-		return "", errors.New("the message you replied to doesn't contain a YouTube video")
+		return videoSource{}, fmt.Errorf("the message you replied to doesn't contain a %s", label)
 	}
 
 	history, err := c.Session.ChannelMessages(msg.ChannelID, media.DefaultHistoryLimit, msg.ID, "", "")
 	if err != nil {
-		return "", errors.New("couldn't read this channel's history")
+		return videoSource{}, errors.New("couldn't read this channel's history")
 	}
 	for _, m := range history {
-		if id := videoID(m); id != "" {
-			return id, nil
+		if src := messageVideo(m, youtubeOnly); src != (videoSource{}) {
+			return src, nil
 		}
 	}
-	return "", fmt.Errorf("no YouTube video found in the last %d messages. Try replying to one directly", media.DefaultHistoryLimit)
+	return videoSource{}, fmt.Errorf("no %s found in the last %d messages", label, media.DefaultHistoryLimit)
+}
+
+func unwrapLink(link string) string {
+	// Discord lets users wrap links in angle brackets to suppress previews.
+	if strings.HasPrefix(link, "<") && strings.HasSuffix(link, ">") {
+		return link[1 : len(link)-1]
+	}
+	return link
 }
 
 var (

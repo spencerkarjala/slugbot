@@ -1,3 +1,18 @@
+## Video clips
+
+Use `.sim snip <start> <end> [url]` to extract a clip.
+
+- `.sim snip 5:08 5:30` returns a 22-second MP4 with audio when available.
+- `.sim snip 5 12 https://youtu.be/jNQXAC9IVRw` supplies a YouTube link.
+- `.sim snip 1.25 4.5 https://example.org/video.mp4` supplies a direct video link.
+
+Use seconds, `MM:SS`, or `HH:MM:SS` for both timestamps.
+The bot uses a link or attachment on the command first, then a message you
+replied to. With neither, it searches the previous 50 messages in the channel.
+
+Direct video files can be up to 200 MiB. YouTube clips can be up to 20 minutes
+even when the original video is longer. Discord upload limits still apply.
+
 ## YouTube downloads
 
 Use `.sim download <YouTube link>` to post that video as a playable MP4.

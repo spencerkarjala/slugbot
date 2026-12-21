@@ -8,17 +8,30 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"slugbot/internal/io/slog"
 )
 
-func downloadYouTube(ctx context.Context, dir, id string) (string, error) {
-	cmd := exec.CommandContext(ctx, "yt-dlp",
+func downloadYouTube(ctx context.Context, dir, id string, clip *clipRange) (string, error) {
+	args := []string{
 		"--ignore-config", "--js-runtimes", "node", "--no-playlist",
-		"--match-filters", "!is_live & duration <= 1200", "--max-filesize", "200M",
 		"--abort-on-unavailable-fragments", "-S", "res:720,vcodec:h264,acodec:aac",
 		"--no-simulate", "--print", "after_move:filepath", "-o", "source.%(ext)s",
-		"--", "https://www.youtube.com/watch?v="+id)
+	}
+	if clip == nil {
+		args = append(args, "--match-filters", "!is_live & duration <= 1200", "--max-filesize", "200M")
+	} else {
+		if clip.end-clip.start > 20*time.Minute {
+			return "", errors.New("YouTube clips are limited to 20 minutes")
+		}
+		// Limit the section, not the source video. Force keyframes so the clip
+		// starts at the requested time even between source keyframes.
+		args = append(args, "--match-filters", "!is_live & duration > "+seconds(clip.start),
+			"--download-sections", "*"+seconds(clip.start)+"-"+seconds(clip.end), "--force-keyframes-at-cuts")
+	}
+	args = append(args, "--", "https://www.youtube.com/watch?v="+id)
+	cmd := exec.CommandContext(ctx, "yt-dlp", args...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -37,6 +50,9 @@ func downloadYouTube(ctx context.Context, dir, id string) (string, error) {
 	// yt-dlp exits successfully without a file when a filter skips the video.
 	path := strings.TrimSpace(string(out))
 	if _, err := os.Stat(path); err != nil {
+		if clip != nil {
+			return "", errors.New("video is live or the start time is outside the video")
+		}
 		return "", errors.New("try a non-live video up to 20 minutes long and under 200 MiB")
 	}
 	return path, nil
@@ -53,9 +69,12 @@ type videoInfo struct {
 	}
 }
 
-func prepareMP4(ctx context.Context, source, output string, limit int64) error {
-	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-of", "json",
-		"-show_entries", "format=duration,size:stream=codec_name,pix_fmt", source).Output()
+func prepareMP4(ctx context.Context, source, output string, limit int64, clip *clipRange) error {
+	// Treat downloads as local media files. Never follow references in playlists.
+	input := []string{"-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,ogg,avi,flv,mpeg,mpegts"}
+	probe := []string{"-v", "error", "-of", "json", "-show_entries", "format=duration,size:stream=codec_name,pix_fmt"}
+	probe = append(probe, input...)
+	out, err := exec.CommandContext(ctx, "ffprobe", append(probe, source)...).Output()
 	if err != nil {
 		return fmt.Errorf("couldn't inspect the downloaded video: %w", err)
 	}
@@ -64,18 +83,31 @@ func prepareMP4(ctx context.Context, source, output string, limit int64) error {
 		return errors.New("couldn't determine video size or duration")
 	}
 
-	copyStreams := info.Format.Size <= limit
+	copyStreams := clip == nil && info.Format.Size <= limit
 	for _, stream := range info.Streams {
 		if stream.Codec != "aac" && !(stream.Codec == "h264" && stream.PixelFormat == "yuv420p") {
 			copyStreams = false
 		}
 	}
-	args := []string{"-nostdin", "-v", "error", "-y", "-i", source, "-map", "0:v:0", "-map", "0:a:0?"}
+	args := []string{"-nostdin", "-v", "error", "-y", "-abort_on", "empty_output_stream"}
+	duration := info.Format.Duration
+	if clip != nil {
+		if clip.start.Seconds() >= duration {
+			return errors.New("start time is outside the video")
+		}
+		args = append(args, "-ss", seconds(clip.start))
+	}
+	args = append(args, input...)
+	args = append(args, "-i", source, "-map", "0:v:0", "-map", "0:a:0?")
+	if clip != nil {
+		duration = min(duration, clip.end.Seconds()) - clip.start.Seconds()
+		args = append(args, "-t", seconds(clip.end-clip.start))
+	}
 	if copyStreams {
 		args = append(args, "-c", "copy")
 	} else {
 		// Reserve 10% for the container and bitrate variance, plus 96 kb/s for audio.
-		kbps := min(2500, int(float64(limit)*8*0.9/info.Format.Duration/1000)-96)
+		kbps := min(2500, int(float64(limit)*8*0.9/duration/1000)-96)
 		if kbps < 100 {
 			return errors.New("that video is too long to fit in a Discord upload")
 		}
