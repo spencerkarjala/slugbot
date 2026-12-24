@@ -1,0 +1,29 @@
+[project]
+name = "slugbot-minimax-h3"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch==2.11.0",
+    "torchvision==0.26.0",
+    "torchaudio==2.11.0",
+    "torchsde",
+    "transformers==5.1.0",
+    "huggingface-hub>=1.4",
+    "safetensors",
+    "sentencepiece",
+    "comfy-aimdo==0.6.2",
+    "comfy-kitchen==0.2.45",
+    "einops",
+    "numpy",
+    "scipy",
+    "pillow",
+    "psutil",
+    "pyyaml",
+    "tqdm",
+    "packaging",
+    "kornia",
+    "av>=19.1.0",
+    "pydantic-settings",
+    "aiohttp",
+    "simpleeval",
+]

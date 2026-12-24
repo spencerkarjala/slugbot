@@ -87,6 +87,10 @@ func sendVideo(c *commands.Command, clip *links.Clip) error {
 	}
 
 	output := filepath.Join(dir, name)
+	return uploadMP4(ctx, c, source, output, name, clip)
+}
+
+func uploadMP4(ctx context.Context, c *commands.Command, source, output, name string, clip *links.Clip) error {
 	upload := func(limit int64) error {
 		if err := prepareMP4(ctx, source, output, limit, clip); err != nil {
 			return err
@@ -94,7 +98,7 @@ func sendVideo(c *commands.Command, clip *links.Clip) error {
 		return c.ReplyFile(output, name)
 	}
 	limit := discord.UploadLimitBytes(c.Session, c.Message.GuildID)
-	err = upload(limit)
+	err := upload(limit)
 	// The actual channel limit can be lower than the guild tier suggests.
 	const fallbackLimit = 10 << 20
 	var restErr *discordgo.RESTError

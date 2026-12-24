@@ -1,3 +1,27 @@
+## Text to video
+
+`.svideo a red paper boat drifting across a blue pond` generates a silent
+24 fps MP4 locally with [MiniMax H3](https://www.minimax.io/news/minimax-h3-open-source).
+Only the text prompt is used. Replies and attachments supply no input.
+
+By default the video is 5 seconds at 832×480 with 20 sampling steps and a
+random seed. Use `.svideo --length 6 --seed 42 --width 480 --height 832 a falling leaf`
+for a portrait clip. Run `.svideo --help` for flags and limits.
+
+On the bot host, install FFmpeg (including ffprobe) and prepare the local
+worker once from the repository root.
+
+```sh
+cd pyproject/minimax-h3
+uv sync --frozen --python 3.12
+.venv/bin/python generate.py --download-only
+```
+
+This installs a pinned [ComfyUI](https://github.com/Comfy-Org/ComfyUI)
+inference backend and about 42 GB of [H3 weights](https://huggingface.co/Comfy-Org/MiniMax-H3)
+under `models/minimax-h3/`. The worker runs in the bot's shared GPU queue
+and needs no ComfyUI server. It reuses the model between consecutive requests.
+
 ## Image and video edits
 
 Reply to an image, GIF, or video with `.sedit <prompt>` or `.sedit2 <prompt>`.

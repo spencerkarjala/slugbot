@@ -63,6 +63,22 @@ func TestCommandListReply(t *testing.T) {
 	}
 }
 
+func TestVideoHelpWithoutMedia(t *testing.T) {
+	session, err := discordgo.New("Bot test")
+	require.NoError(t, err)
+	var reply discordgo.Message
+	session.Client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, http.MethodPost, req.Method)
+		assert.NoError(t, json.NewDecoder(req.Body).Decode(&reply))
+		return discordResponse(`{"id":"reply"}`), nil
+	})
+	msg := &discordgo.Message{ID: "1", ChannelID: "2", Author: &discordgo.User{ID: "3"}, Content: ".svideo --help"}
+	require.True(t, isCommand(msg.Content))
+	require.NoError(t, dispatchCommand(commands.Command{Session: session, Message: &discordgo.MessageCreate{Message: msg}}))
+	require.Contains(t, reply.Content, "MiniMax H3")
+	require.Contains(t, reply.Content, ".svideo [flags] <prompt>")
+}
+
 func TestFrametimeHelpWithoutMedia(t *testing.T) {
 	session, err := discordgo.New("Bot test")
 	require.NoError(t, err)
