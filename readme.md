@@ -12,7 +12,7 @@ the loaded model or start with no model loaded run without confirmation.
 
 ## Experimental Klein text-to-image
 
-`.sedit2hack --seed 42 a blue kettle` takes the same text and flags as
+`.simagine2hack --seed 42 a blue kettle` takes the same text and flags as
 `.simagine2`. Both share the resident FLUX.2 Klein 4B worker. Use
 `.sedit2` for image edits.
 

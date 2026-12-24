@@ -228,7 +228,7 @@ func (c *FluxImagineCommand) SetContext(ctx commands.Command) {
 func (c *FluxImagineCommand) Usage() string {
 	usage := fluxUsage(c.Model, false)
 	if c.Fast {
-		return strings.Replace(usage, ".simagine2", ".sedit2hack", 1) +
+		return strings.Replace(usage, ".simagine2", ".simagine2hack", 1) +
 			"\nExperimental text-to-image generation. CUDA graph replay targets 512×512."
 	}
 	return usage
