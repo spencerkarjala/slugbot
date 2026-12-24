@@ -116,7 +116,7 @@ func find(session *discordgo.Session, msg *discordgo.MessageCreate, reqs []Reque
 // FindImageEditInput keeps an explicit edit reply bound to the referenced
 // message. Standalone edits use an attachment or the most recent visual input.
 func FindImageEditInput(session *discordgo.Session, msg *discordgo.MessageCreate) (*VideoFile, func(), error) {
-	req := Request{Count: 1, Kinds: []Kind{KindImage, KindGif}}
+	req := Request{Count: 1, Kinds: []Kind{KindImage, KindGif, KindVideo}}
 	found, err := find(session, msg, []Request{req}, DefaultHistoryLimit, true)
 	if err != nil {
 		return nil, nil, err

@@ -61,7 +61,7 @@ import (
 	"time"
 )
 
-func (d *FrameData) writeNUT(pipe *os.File, width, height int, p []byte) error {
+func (d *FrameData) writeNUT(pipe *os.File, width, height int, p []byte, readFrame frameReader) error {
 	var ctx *C.AVFormatContext
 	ret := C.open_nut(&ctx, C.int(pipe.Fd()), C.int(width), C.int(height))
 	defer C.close_nut(ctx)
@@ -79,7 +79,7 @@ func (d *FrameData) writeNUT(pipe *os.File, width, height int, p []byte) error {
 	var elapsed time.Duration
 	for i, duration := range d.Durations {
 		if i > 0 {
-			w, h, next, err := d.rgbaFrame(i)
+			w, h, next, err := readFrame(i)
 			if err != nil {
 				return err
 			}

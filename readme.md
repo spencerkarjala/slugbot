@@ -1,3 +1,13 @@
+## Image and video edits
+
+Reply to an image, GIF, or video with `.sedit <prompt>` or `.sedit2 <prompt>`.
+You can also attach the file to the command. Videos in Discord media galleries
+work the same way as uploaded videos.
+
+The bot edits each frame with the same seed. Videos return as MP4 with the
+original frame timing and audio when present. GIFs return as animated WebP.
+For a long video, use `.sim snip` first to reduce the number of frames to edit.
+
 ## Video clips
 
 Use `.sim snip <start> <end> [url]` to extract a clip.

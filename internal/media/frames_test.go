@@ -65,6 +65,47 @@ func TestRGBFrameEditsPreserveAnimation(t *testing.T) {
 	}
 }
 
+func TestRGBFrameEditsPreserveVideoTimingAndAudio(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("FFmpeg required")
+	}
+	dir := t.TempDir()
+	video := VideoFile{Kind: KindVideo, WorkDir: dir, Path: filepath.Join(dir, "in.mp4"), Output: filepath.Join(dir, "out.mp4")}
+	require.NoError(t, exec.Command("ffmpeg", "-v", "error",
+		"-f", "lavfi", "-i", "color=black:s=32x16:r=10:d=0.3",
+		"-f", "lavfi", "-i", "anullsrc=d=0.3", video.Path).Run())
+
+	var calls []int
+	err := video.EditRGBFrames(func(src, dst string, frame, total int) error {
+		calls = append(calls, frame)
+		require.Equal(t, 3, total)
+		source, err := readFramePNG(src)
+		require.NoError(t, err)
+		require.Equal(t, image.Rect(0, 0, 32, 16), source.Bounds())
+		edited := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+		for i := 0; i < len(edited.Pix); i += 4 {
+			edited.Pix[i], edited.Pix[i+3] = byte(frame*70), 255
+		}
+		return writeFramePNG(dst, edited)
+	})
+	require.NoError(t, err)
+	require.Equal(t, []int{1, 2, 3}, calls)
+	result := VideoFile{Kind: KindVideo, Path: video.Output}
+	decoded, err := result.decodeRGBA()
+	require.NoError(t, err)
+	defer decoded.Frames.Close()
+	require.Equal(t, []time.Duration{100 * time.Millisecond, 100 * time.Millisecond, 100 * time.Millisecond}, decoded.Durations)
+	require.Equal(t, 16, decoded.Frames.Width)
+	for i := range calls {
+		pixels, err := decoded.Frames.Frame(i)
+		require.NoError(t, err)
+		require.InDelta(t, (i+1)*70, pixels[0], 5)
+	}
+	audio, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", video.Output).Output()
+	require.NoError(t, err)
+	require.Equal(t, "aac\n", string(audio))
+}
+
 func TestRGBAFramesMemoryAndSpill(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	const size = 3 * 2 * 4

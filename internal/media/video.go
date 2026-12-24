@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -130,19 +131,27 @@ func (v *VideoFile) GetData() (*FrameData, error) {
 
 // Encode writes the final attachment from edited frames, without a palette or video intermediate.
 func (v *VideoFile) Encode(data FrameData) error {
+	return v.encodeFrames(data, data.rgbaFrame)
+}
+
+type frameReader func(int) (width, height int, pixels []byte, err error)
+
+// Read each frame once in order so the editor can resize frames without
+// storing a second decoded copy of the clip.
+func (v *VideoFile) encodeFrames(data FrameData, readFrame frameReader) error {
 	n := len(data.Durations)
 	if n == 0 {
 		return fmt.Errorf("cannot encode an empty animation")
 	}
 	if v.Kind != KindVideo {
 		v.Output = filepath.Join(v.WorkDir, "processed.webp")
-		return encodeWebP(v.Output, data.Durations, data.Loops, data.rgbaFrame)
+		return encodeWebP(v.Output, data.Durations, data.Loops, readFrame)
 	}
 	var total time.Duration
 	for _, duration := range data.Durations {
 		total += duration
 	}
-	w, h, first, err := data.rgbaFrame(0)
+	w, h, first, err := readFrame(0)
 	if err != nil {
 		return err
 	}
@@ -172,10 +181,10 @@ func (v *VideoFile) Encode(data FrameData) error {
 		writer.Close()
 		return err
 	}
-	err = data.writeNUT(writer, w, h, first)
+	err = data.writeNUT(writer, w, h, first, readFrame)
 	writer.Close()
 	if waitErr := cmd.Wait(); waitErr != nil {
-		return fmt.Errorf("encode animation: %w: %s", waitErr, log.String())
+		return errors.Join(err, fmt.Errorf("encode animation: %w: %s", waitErr, log.String()))
 	}
 	return err
 }

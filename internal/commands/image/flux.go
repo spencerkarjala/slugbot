@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -188,7 +189,7 @@ func fluxUsage(model FluxModel, edit bool) string {
 	}
 	result := fmt.Sprintf("Usage: `%s [flags] <prompt>`\nUses %s.\n", command, modelName)
 	if edit {
-		result += "Reply to an image or GIF, or attach one.\n"
+		result += "Reply to an image, GIF, or video, or attach one. GIFs and videos are edited frame by frame.\n"
 		if model == FluxKlein {
 			result += "Uses reference-image editing.\n"
 		}
@@ -350,7 +351,7 @@ func (c *FluxEditCommand) Apply() error {
 
 	input, cleanup, err := media.FindImageEditInput(c.Session, c.Message)
 	if err != nil {
-		return fmt.Errorf("reply to an image or GIF, or attach one: %w", err)
+		return fmt.Errorf("reply to an image, GIF, or video, or attach one: %w", err)
 	}
 	defer cleanup()
 
@@ -364,7 +365,7 @@ func (c *FluxEditCommand) Apply() error {
 	}
 	defer fp.Stop()
 
-	if input.Kind == media.KindGif {
+	if input.Kind == media.KindGif || input.Kind == media.KindVideo {
 		if fp.FilePath != "" {
 			defer os.Remove(fp.FilePath)
 		}
@@ -372,15 +373,15 @@ func (c *FluxEditCommand) Apply() error {
 		progress := func(frame, total int) {
 			if frame == total || time.Since(lastUpdate) >= 3*time.Second {
 				if err := fp.Update(fmt.Sprintf("Editing frame %d/%d", frame, total)); err != nil {
-					slog.Warn("Could not update GIF edit progress: ", err)
+					slog.Warn("Could not update frame edit progress: ", err)
 				}
 				lastUpdate = time.Now()
 			}
 		}
 		if err := persistentFluxWorker.editAnimation(input, params, progress); err != nil {
-			return fmt.Errorf("error during GIF editing: %w", err)
+			return fmt.Errorf("error editing frames: %w", err)
 		}
-		return c.ReplyFile(input.Output, strings.TrimSuffix(outFile, ".png")+".webp")
+		return c.ReplyFile(input.Output, strings.TrimSuffix(outFile, ".png")+filepath.Ext(input.Output))
 	}
 
 	request := newFluxWorkerRequest(params, outFile, fp.FilePath, input.Path)

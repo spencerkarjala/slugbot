@@ -9,12 +9,12 @@ import (
 	"path/filepath"
 )
 
-// EditRGBFrames applies a file-based RGB editor to each displayed GIF frame,
+// EditRGBFrames applies a file-based RGB editor to each animation or video frame,
 // preserving the source transparency. Only the current input and output PNG
 // are staged for the editor, which may resize the canvas.
 func (v *VideoFile) EditRGBFrames(edit func(input, output string, frame, total int) error) error {
-	if v.Kind != KindGif {
-		return fmt.Errorf("expected GIF-style input, got %s", v.Kind)
+	if v.Kind != KindGif && v.Kind != KindVideo {
+		return fmt.Errorf("expected an animation or video, got %s", v.Kind)
 	}
 	input := filepath.Join(v.WorkDir, "frame.png")
 	output := filepath.Join(v.WorkDir, "edit.png")
@@ -46,7 +46,7 @@ func (v *VideoFile) EditRGBFrames(edit func(input, output string, frame, total i
 			}
 			return w, h, result.Pix, nil
 		}
-		return encodeWebP(v.Output, data.Durations, data.Loops, readFrame)
+		return v.encodeFrames(*data, readFrame)
 	})
 }
 

@@ -27,7 +27,7 @@ import (
 	"unsafe"
 )
 
-func encodeWebP(output string, durations []time.Duration, loops int, readFrame func(int) (int, int, []byte, error)) error {
+func encodeWebP(output string, durations []time.Duration, loops int, readFrame frameReader) error {
 	var config C.WebPConfig
 	var options C.WebPAnimEncoderOptions
 	if C.WebPConfigInit(&config) == 0 || C.WebPAnimEncoderOptionsInit(&options) == 0 {
