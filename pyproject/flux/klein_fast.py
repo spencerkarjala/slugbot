@@ -4,6 +4,36 @@ from contextlib import contextmanager
 import sys
 
 import torch
+from diffusers.models.transformers import transformer_flux2
+
+
+class KleinRotary:
+    """Use one kernel for Klein's BF16 rotary embedding when Triton is available."""
+
+    def __init__(self):
+        self.native = transformer_flux2.apply_rotary_emb
+        try:
+            from klein_rope import rotate
+            self.rotate = rotate
+        except ImportError:
+            self.rotate = None
+
+    def __call__(self, x, freqs_cis, use_real=True, use_real_unbind_dim=-1, sequence_dim=2):
+        if (self.rotate is not None and use_real and use_real_unbind_dim == -1 and sequence_dim == 1
+                and x.is_cuda and x.dtype == torch.bfloat16 and x.is_contiguous()
+                and x.ndim == 4 and x.shape[0] == 1 and x.shape[2:] == (24, 128)
+                and isinstance(freqs_cis, tuple) and len(freqs_cis) == 2
+                and all(t.shape == (x.shape[1], 128) and t.dtype == torch.float32
+                        and t.device == x.device and t.is_contiguous() for t in freqs_cis)):
+            try:
+                return self.rotate(x, *freqs_cis)
+            except torch.cuda.OutOfMemoryError:
+                raise
+            except Exception as exc:
+                # The optional local compiler or CUDA toolchain can be unavailable.
+                self.rotate = None
+                print(f"Using native Klein rotary embeddings: {exc}", file=sys.stderr)
+        return self.native(x, freqs_cis, use_real, use_real_unbind_dim, sequence_dim)
 
 
 def encode_prompt(pipe, prompt):
@@ -70,6 +100,7 @@ class DenoiserGraph:
 class FastKlein:
     def __init__(self, pipe):
         self.pipe = pipe
+        self.rotary = KleinRotary()
         self.prompts = OrderedDict()
         self.denoiser = None
         self.graph_key = None
@@ -108,11 +139,16 @@ class FastKlein:
         self.stream.wait_stream(previous)
         transformer = self.pipe.transformer
         original = transformer.__dict__.get("forward")
+        # This worker serves one request at a time. Scope the Diffusers
+        # override to fast inference, including warmup and graph capture.
+        native = transformer_flux2.apply_rotary_emb
         try:
             with torch.cuda.stream(self.stream):
+                transformer_flux2.apply_rotary_emb = self.rotary
                 transformer.forward = self.denoiser
                 yield
         finally:
+            transformer_flux2.apply_rotary_emb = native
             if original is None:
                 del transformer.forward
             else:

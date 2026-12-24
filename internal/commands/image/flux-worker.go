@@ -2,13 +2,16 @@ package image
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -28,6 +31,7 @@ const (
 type fluxWorkerRequest struct {
 	Model         FluxModel `json:"-"`
 	Fast          bool      `json:"fast,omitempty"`
+	FrameSize     *[2]int   `json:"frame_size,omitempty"`
 	Prompt        string    `json:"prompt"`
 	Output        string    `json:"output"`
 	ProgressFile  string    `json:"progress_file,omitempty"`
@@ -150,12 +154,58 @@ func (w *fluxWorker) editAnimation(file *media.VideoFile, params *FluxParams, pr
 	// Keep one model resident across the clip. Each request completes before
 	// the next frame is staged, so the GPU only sees ordinary still edits.
 	return modelexec.Models.RunResident(w, fmt.Sprint(params.Model), confirm, func() error {
+		if params.Fast && params.Model == FluxKlein {
+			return w.editFastFrames(file, params, seed, progress)
+		}
 		return file.EditRGBFrames(func(input, output string, frame, total int) error {
 			progress(frame, total)
 			request := newFluxWorkerRequest(params, output, "", input)
 			request.Seed = seed
 			return w.runRequest(request)
 		})
+	})
+}
+
+// editFastFrames exchanges packed RGBA with the resident worker. The seed,
+// prompt and geometry are fixed for the clip, so exact repeats need no inference.
+func (w *fluxWorker) editFastFrames(file *media.VideoFile, params *FluxParams, seed int64, progress func(int, int)) error {
+	input := filepath.Join(file.WorkDir, "frame.rgba")
+	output := filepath.Join(file.WorkDir, "edit.rgba")
+	req := newFluxWorkerRequest(params, output, "", input)
+	req.Seed = seed
+	var previous []byte
+	var result *image.NRGBA
+	return file.EditRawFrames(func(src *image.NRGBA, frame, total int) (*image.NRGBA, error) {
+		progress(frame, total)
+		size := [2]int{src.Rect.Dx(), src.Rect.Dy()}
+		if result != nil && *req.FrameSize == size && bytes.Equal(previous, src.Pix) {
+			return result, nil
+		}
+		if err := os.WriteFile(input, src.Pix, 0600); err != nil {
+			return nil, err
+		}
+		req.FrameSize = &size
+		if err := w.runRequest(req); err != nil {
+			return nil, err
+		}
+		pixels, err := os.ReadFile(output)
+		if err != nil {
+			return nil, err
+		}
+		width, height := size[0], size[1]
+		if req.Width != 0 {
+			width = req.Width
+		}
+		if req.Height != 0 {
+			height = req.Height
+		}
+		if width > len(pixels)/4/height || len(pixels) != width*height*4 {
+			return nil, fmt.Errorf("invalid raw Klein output size for %dx%d", width, height)
+		}
+		// Spilled input frames share a scratch buffer that the next read overwrites.
+		previous = append(previous[:0], src.Pix...)
+		result = &image.NRGBA{Pix: pixels, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
+		return result, nil
 	})
 }
 

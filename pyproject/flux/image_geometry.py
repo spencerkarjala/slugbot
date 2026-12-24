@@ -4,7 +4,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 
-def prepare_image(init_image, width=None, height=None):
+def prepare_image(init_image, width=None, height=None, *, frame_size=None):
     """Return a padded RGB source, exact output size, and model canvas size.
 
     Omitted dimensions inherit the EXIF-oriented source size (512 for text-only
@@ -12,7 +12,15 @@ def prepare_image(init_image, width=None, height=None):
     generated image is cropped back to output_size before saving.
     """
     image = None
-    if init_image:
+    if frame_size is not None:
+        # Go stages straight RGBA and restores alpha after the edit. Always
+        # read the current contents, since the same path serves every frame.
+        with open(init_image, "rb") as source:
+            pixels = source.read()
+        if len(pixels) != frame_size[0] * frame_size[1] * 4:
+            raise ValueError("invalid RGBA frame length")
+        image = Image.frombytes("RGB", tuple(frame_size), pixels, "raw", "RGBX")
+    elif init_image:
         with Image.open(init_image) as source:
             image = ImageOps.exif_transpose(source).convert("RGB")
 

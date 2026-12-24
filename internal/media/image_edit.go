@@ -13,11 +13,25 @@ import (
 // preserving the source transparency. Only the current input and output PNG
 // are staged for the editor, which may resize the canvas.
 func (v *VideoFile) EditRGBFrames(edit func(input, output string, frame, total int) error) error {
+	input := filepath.Join(v.WorkDir, "frame.png")
+	output := filepath.Join(v.WorkDir, "edit.png")
+	return v.EditRawFrames(func(source *image.NRGBA, frame, total int) (*image.NRGBA, error) {
+		if err := writeFramePNG(input, source); err != nil {
+			return nil, err
+		}
+		if err := edit(input, output, frame, total); err != nil {
+			return nil, err
+		}
+		return readFramePNG(output)
+	})
+}
+
+// EditRawFrames supplies a tightly packed source valid for the callback only.
+// Restore source alpha on the edited frame before encoding at its original time.
+func (v *VideoFile) EditRawFrames(edit func(*image.NRGBA, int, int) (*image.NRGBA, error)) error {
 	if v.Kind != KindGif && v.Kind != KindVideo {
 		return fmt.Errorf("expected an animation or video, got %s", v.Kind)
 	}
-	input := filepath.Join(v.WorkDir, "frame.png")
-	output := filepath.Join(v.WorkDir, "edit.png")
 	return v.withRGBAFrames(func(data *FrameData) error {
 		readFrame := func(i int) (int, int, []byte, error) {
 			width, height, pixels, err := data.rgbaFrame(i)
@@ -25,15 +39,9 @@ func (v *VideoFile) EditRGBFrames(edit func(input, output string, frame, total i
 				return 0, 0, nil, err
 			}
 			source := &image.NRGBA{Pix: pixels, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
-			if err := writeFramePNG(input, source); err != nil {
-				return 0, 0, nil, err
-			}
-			if err := edit(input, output, i+1, len(data.Durations)); err != nil {
-				return 0, 0, nil, fmt.Errorf("edit frame %d/%d: %w", i+1, len(data.Durations), err)
-			}
-			result, err := readFramePNG(output)
+			result, err := edit(source, i+1, len(data.Durations))
 			if err != nil {
-				return 0, 0, nil, err
+				return 0, 0, nil, fmt.Errorf("edit frame %d/%d: %w", i+1, len(data.Durations), err)
 			}
 			w, h := result.Rect.Dx(), result.Rect.Dy()
 			if !source.Opaque() {

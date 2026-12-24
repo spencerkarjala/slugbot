@@ -18,8 +18,11 @@ the loaded model or start with no model loaded run without confirmation.
 It supports the same flags and output formats as `.sedit2`. Both experimental
 commands share the resident FLUX.2 Klein 4B worker with the regular commands.
 
-The experiment stops Qwen at the last layer Klein uses, caches the four
-most recent prompt embeddings, and encodes each source frame separately.
+The experiment stops Qwen at the last layer Klein uses and caches the four
+most recent prompt embeddings. On supported CUDA systems, a Triton kernel
+combines the rotary embedding operations. The worker falls back to Diffusers
+if Triton is unavailable. Animated edits exchange raw RGBA frames and reuse
+the previous result for identical consecutive frames, preserving timing.
 CUDA graph replay covers 512×512 text generation and edit canvases up to
 1,048,576 pixels after padding. Larger edits still use the faster text encoder.
 Only one graph is kept, so switching canvas or mode requires warmup. A regular Klein

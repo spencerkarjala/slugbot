@@ -41,6 +41,7 @@ def build_parser():
     parser.add_argument("--prompt")
     parser.add_argument("--output", default="output.png")
     parser.add_argument("--init_image")
+    parser.set_defaults(frame_size=None)  # Worker-only packed RGBA transport.
     parser.add_argument("--progress_file")
     parser.add_argument("--width", type=int, help="Output width (default: input width, or 512 for txt2img)")
     parser.add_argument("--height", type=int, help="Output height (default: input height, or 512 for txt2img)")
@@ -53,6 +54,11 @@ def build_parser():
 def validate_args(args):
     if type(args.fast) is not bool or (args.fast and args.offload):
         raise ValueError("--fast requires a resident Klein model")
+    if args.frame_size is not None and (
+        not args.fast or not args.init_image or not isinstance(args.frame_size, list)
+        or len(args.frame_size) != 2 or any(type(n) is not int or n < 1 for n in args.frame_size)
+    ):
+        raise ValueError("frame_size requires a fast edit and two positive dimensions")
     if not isinstance(args.prompt, str) or not args.prompt.strip():
         raise ValueError("prompt must be a nonempty string")
     parse_prompt_weight(args.prompt)
@@ -133,7 +139,9 @@ def generate_image(args, pipe, fast=None):
     seed = args.seed if args.seed >= 0 else int.from_bytes(os.urandom(4), "little")
     generator = torch.Generator(device="cuda").manual_seed(seed)
     print(f"Klein seed: {seed}; clean-prediction weight: {weight:g}", flush=True)
-    reference, output_size, (width, height) = prepare_image(args.init_image, args.width, args.height)
+    reference, output_size, (width, height) = prepare_image(
+        args.init_image, args.width, args.height, frame_size=args.frame_size
+    )
 
     step_checks = []
 
@@ -191,10 +199,19 @@ def generate_image(args, pipe, fast=None):
         if step_checks and not torch.stack(step_checks).all().item():
             raise RuntimeError("denoiser produced NaN or infinity; refusing to save an invalid image")
         require_finite(result.images, "output")
-        pixels = result.images[0].permute(1, 2, 0).float().cpu().numpy()
-        image = Image.fromarray((pixels * 255).round().astype("uint8"))
-        save_options = {"compress_level": 1} if fast else {}
-        image.crop((0, 0, *output_size)).save(args.output, **save_options)
+        if fast:
+            # Crop and quantize before copying pixels off the GPU.
+            w, h = output_size
+            pixels = result.images[0, :, :h, :w].float().mul(255).round().byte()
+            image = Image.fromarray(pixels.permute(1, 2, 0).contiguous().cpu().numpy())
+            if args.frame_size is not None:
+                Path(args.output).write_bytes(image.convert("RGBA").tobytes())
+            else:
+                image.save(args.output, compress_level=1)
+        else:
+            pixels = result.images[0].permute(1, 2, 0).float().cpu().numpy()
+            image = Image.fromarray((pixels * 255).round().astype("uint8"))
+            image.crop((0, 0, *output_size)).save(args.output)
     finally:
         if reference is not None:
             reference.close()
@@ -213,7 +230,7 @@ def serve_worker(parser, offload=False):
                 if not isinstance(request, dict):
                     raise ValueError("worker request must be a JSON object")
                 args = parser.parse_args([])
-                allowed = {"prompt", "output", "init_image", "progress_file", "width", "height", "steps", "guidance_scale", "seed", "fast"}
+                allowed = {"prompt", "output", "init_image", "progress_file", "width", "height", "steps", "guidance_scale", "seed", "fast", "frame_size"}
                 if request.keys() - allowed:
                     raise ValueError(f"unsupported Klein options: {sorted(request.keys() - allowed)}")
                 vars(args).update(request)

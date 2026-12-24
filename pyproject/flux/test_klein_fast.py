@@ -1,6 +1,8 @@
 import contextlib
 import io
 import json
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -9,10 +11,58 @@ import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
 import generate_klein as worker
-from klein_fast import FastKlein, encode_prompt
+from klein_fast import FastKlein, KleinRotary, encode_prompt, transformer_flux2
 
 
 class FastKleinTests(unittest.TestCase):
+    def test_frame_transport_preserves_rgb_crop_and_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "frame.rgba"
+            dst = Path(tmp) / "edit.rgba"
+            args = worker.build_parser().parse_args([
+                "--fast", "--init_image", str(src), "--output", str(dst),
+                "--prompt", "kettle", "--width", "16",
+            ])
+            args.frame_size = [7, 3]
+            worker.validate_args(args)
+            def echo_image(image, **kwargs):
+                self.assertEqual(image.size, (16, 16))
+                rgb = torch.frombuffer(bytearray(image.tobytes()), dtype=torch.uint8)
+                return SimpleNamespace(images=rgb.view(1, 16, 16, 3).permute(0, 3, 1, 2) / 255)
+
+            pipe = Mock(side_effect=echo_image, encode_prompt=Mock(), vae=SimpleNamespace(decode=Mock()))
+            fast = Mock()
+            fast.activate.return_value = contextlib.nullcontext()
+            with patch.object(torch, "Generator"):
+                for red in (35, 210):
+                    src.write_bytes(bytes([red, 10, 120, 0]) * 21)
+                    worker.generate_image(args, pipe, fast)
+                    self.assertEqual(dst.read_bytes(), bytes([red, 10, 120, 255]) * (16 * 3))
+                src.write_bytes(b"short")
+                with self.assertRaisesRegex(ValueError, "frame length"):
+                    worker.generate_image(args, pipe, fast)
+            for size in ([7], [7, -3], [True, 3], "7x3"):
+                args.frame_size = size
+                with self.assertRaisesRegex(ValueError, "frame_size"):
+                    worker.validate_args(args)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
+    def test_fused_rotary_matches_native(self):
+        rotary = KleinRotary()
+        if rotary.rotate is None:
+            self.skipTest("Triton unavailable")
+        rotary.rotate = Mock(wraps=rotary.rotate)
+        x = torch.randn(1, 517, 24, 128, device="cuda", dtype=torch.bfloat16)
+        freqs = tuple(torch.randn(517, 128, device="cuda") for _ in range(2))
+        expected = rotary.native(x, freqs, sequence_dim=1)
+        torch.testing.assert_close(rotary(x, freqs, sequence_dim=1), expected, rtol=0, atol=0)
+        rotary.rotate.assert_called_once()
+        # A failed first compilation must fall back without dropping the resident model.
+        rotary.rotate.side_effect = RuntimeError("compiler unavailable")
+        with contextlib.redirect_stderr(io.StringIO()):
+            torch.testing.assert_close(rotary(x, freqs, sequence_dim=1), expected, rtol=0, atol=0)
+        self.assertIsNone(rotary.rotate)
+
     @torch.inference_mode()
     def test_truncated_encoder_matches_native_hidden_states(self):
         config = Qwen3Config(
@@ -91,6 +141,7 @@ class FastKleinTests(unittest.TestCase):
                 return (hidden_states * timestep + encoder_hidden_states,)
 
         net = Denoiser()
+        native = transformer_flux2.apply_rotary_emb
         fast = FastKlein(SimpleNamespace(transformer=net, _execution_device=torch.device("cuda")))
         for i in range(1, 6):
             with fast.activate(512, 512):
@@ -118,8 +169,10 @@ class FastKleinTests(unittest.TestCase):
             self.assertNotIn("forward", net.__dict__)
         with self.assertRaisesRegex(ValueError, "failed"):
             with fast.activate(512, 512):
+                self.assertIs(transformer_flux2.apply_rotary_emb, fast.rotary)
                 raise ValueError("failed")
         self.assertNotIn("forward", net.__dict__)
+        self.assertIs(transformer_flux2.apply_rotary_emb, native)
 
 
 if __name__ == "__main__":

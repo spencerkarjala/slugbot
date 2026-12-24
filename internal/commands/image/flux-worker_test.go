@@ -35,6 +35,7 @@ func TestFluxWorkerHelper(t *testing.T) {
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	var frameSeed int64 = -1
+	var edits int
 	for scanner.Scan() {
 		var request fluxWorkerRequest
 		if json.Unmarshal(scanner.Bytes(), &request) != nil {
@@ -52,14 +53,18 @@ func TestFluxWorkerHelper(t *testing.T) {
 		}
 		data := scanner.Bytes()
 		if request.Prompt == "fast frame test" {
-			if !request.Fast || request.Seed < 0 || (frameSeed >= 0 && frameSeed != request.Seed) {
+			if !request.Fast || request.FrameSize == nil || request.Seed < 0 || (frameSeed >= 0 && frameSeed != request.Seed) {
 				os.Exit(5)
 			}
 			frameSeed = request.Seed
 			var err error
 			data, err = os.ReadFile(request.InitImage)
-			if err != nil {
+			if err != nil || len(data) != 4*request.FrameSize[0]*request.FrameSize[1] {
 				os.Exit(6)
+			}
+			edits++
+			if err := os.WriteFile(request.Output+".count", []byte(fmt.Sprint(edits)), 0600); err != nil {
+				os.Exit(7)
 			}
 		}
 		if err := os.WriteFile(request.Output, data, 0600); err != nil {
@@ -165,7 +170,9 @@ func TestKleinFastAnimationReusesWorkerAndSeed(t *testing.T) {
 	}
 	dir := t.TempDir()
 	video := media.VideoFile{Kind: media.KindVideo, WorkDir: dir, Path: filepath.Join(dir, "in.mp4"), Output: filepath.Join(dir, "out.mp4")}
-	require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x32:r=10:d=0.3", video.Path).Run())
+	// Two identical black frames followed by a white one.
+	require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+		"color=black:s=64x32:r=10:d=0.3,negate=enable='gte(n,2)'", "-qp", "0", video.Path).Run())
 	w, starts := newTestFluxWorker(t)
 	params, err := parseFluxArgs(strings.Fields("fast frame test"), FluxKlein)
 	require.NoError(t, err)
@@ -176,6 +183,12 @@ func TestKleinFastAnimationReusesWorkerAndSeed(t *testing.T) {
 	require.Equal(t, []int{1, 2, 3}, frames)
 	require.Equal(t, 1, *starts)
 	require.FileExists(t, video.Output)
+	count, err := os.ReadFile(filepath.Join(dir, "edit.rgba.count"))
+	require.NoError(t, err)
+	require.Equal(t, "2", string(count))
+	n, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", video.Output).Output()
+	require.NoError(t, err)
+	require.Equal(t, "3", strings.TrimSpace(string(n)))
 }
 
 func TestKleinFrontendOptions(t *testing.T) {
