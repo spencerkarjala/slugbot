@@ -40,23 +40,26 @@ func TestCommandListReply(t *testing.T) {
 		msg := &discordgo.Message{ID: "1", ChannelID: "2", Author: &discordgo.User{ID: "3"}, Content: input}
 		reply.Content = ""
 		require.NoError(t, dispatchCommand(commands.Command{Session: session, Message: &discordgo.MessageCreate{Message: msg}}))
-		groups := strings.Split(reply.Content, "\n\n")
-		require.Len(t, groups, 3)
-		require.True(t, strings.HasPrefix(groups[0], "**.sim**\n"))
-		require.Contains(t, groups[0], "`magik`")
-		require.Contains(t, groups[0], "`gif`")
-		require.NotContains(t, reply.Content, "`help`")
-		require.NotContains(t, groups[0], "`.")
-		require.True(t, strings.HasPrefix(groups[1], "**Standalone**\n"))
-		require.Contains(t, groups[1], "`.simagine`")
-		for _, name := range []string{".saudio", ".saudio3", ".saudio3mod", ".saudio3test"} {
-			require.Equal(t, 1, strings.Count(groups[1], "`"+name+"`"), name)
+		require.True(t, strings.HasPrefix(reply.Content, "```\n.sim arc\n.sim barrel\n.sim crop\n"))
+		require.True(t, strings.HasSuffix(reply.Content, "\nsaudio code block\ntoml code block\n```"))
+		lines := strings.Split(reply.Content, "\n")
+		require.Len(t, lines, len(commandHandlers)+2)
+		split := slices.Index(lines, ".saudio")
+		require.Greater(t, split, 1)
+		require.True(t, slices.IsSorted(lines[1:split]))
+		require.True(t, slices.IsSorted(lines[split:len(lines)-3]))
+		for name := range commandHandlers {
+			switch {
+			case strings.HasPrefix(name, "."):
+				require.Contains(t, lines[split:], name)
+			case !strings.HasPrefix(name, "```"):
+				require.Contains(t, lines[1:split], ".sim "+name)
+			}
 		}
 		for _, alias := range []string{".sa3", ".sa3fx", ".sa3m", ".saudio3fx", ".saudio3m", ".saudiosm"} {
-			require.NotContains(t, reply.Content, "`"+alias+"`")
+			require.NotContains(t, lines, alias)
 			require.True(t, isCommand(alias), alias)
 		}
-		require.Equal(t, "**Code blocks**\n`saudio` `toml`", groups[2])
 	}
 }
 

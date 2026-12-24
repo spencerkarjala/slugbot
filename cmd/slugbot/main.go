@@ -116,16 +116,16 @@ func getCommandList() string {
 		case strings.HasPrefix(name, "."):
 			standalone = append(standalone, name)
 		case strings.HasPrefix(name, "```"):
-			blocks = append(blocks, strings.TrimPrefix(name, "```"))
+			// A literal fence would close the Discord help block.
+			blocks = append(blocks, strings.TrimPrefix(name, "```")+" code block")
 		default:
-			sim = append(sim, name)
+			sim = append(sim, ".sim "+name)
 		}
 	}
-	group := func(label string, names []string) string {
-		slices.Sort(names)
-		return "**" + label + "**\n`" + strings.Join(names, "` `") + "`"
-	}
-	return strings.Join([]string{group(".sim", sim), group("Standalone", standalone), group("Code blocks", blocks)}, "\n\n")
+	slices.Sort(sim)
+	slices.Sort(standalone)
+	slices.Sort(blocks)
+	return "```\n" + strings.Join(slices.Concat(sim, standalone, blocks), "\n") + "\n```"
 }
 
 type commandEvents struct {
