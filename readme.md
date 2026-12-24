@@ -10,15 +10,19 @@ For example, if Klein is loaded and you accidentally send `.simagine`,
 react with ❌ and edit the command to `.simagine2`. Requests that reuse
 the loaded model or start with no model loaded run without confirmation.
 
-## Experimental Klein text-to-image
+## Experimental Klein generation and editing
 
 `.simagine2hack --seed 42 a blue kettle` takes the same text and flags as
-`.simagine2`. Both share the resident FLUX.2 Klein 4B worker. Use
-`.sedit2` for image edits.
+`.simagine2`. To edit, reply to an image, GIF, or video with
+`.sedit2hack --seed 42 make the kettle blue`, or attach the media.
+It supports the same flags and output formats as `.sedit2`. Both experimental
+commands share the resident FLUX.2 Klein 4B worker with the regular commands.
 
 The experiment stops Qwen at the last layer Klein uses, caches the four
-most recent prompt embeddings, and uses CUDA graph replay for 512×512
-denoising. Other sizes still use the faster text encoder. A regular Klein
+most recent prompt embeddings, and encodes each source frame separately.
+CUDA graph replay covers 512×512 text generation and edit canvases up to
+1,048,576 pixels after padding. Larger edits still use the faster text encoder.
+Only one graph is kept, so switching canvas or mode requires warmup. A regular Klein
 request releases the experimental cache and graph. To compare warm requests,
 run each command several times in a row and check the worker timings.
 

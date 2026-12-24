@@ -1,4 +1,4 @@
-"""Opt-in accelerations for text-only requests on the resident Klein worker."""
+"""Opt-in acceleration for generation and editing on the resident Klein worker."""
 from collections import OrderedDict
 from contextlib import contextmanager
 import sys
@@ -24,7 +24,7 @@ def encode_prompt(pipe, prompt):
 
 
 class DenoiserGraph:
-    """Capture a single default-size denoiser step, independent of seed and scheduler."""
+    """Capture one denoiser step and refresh all inputs, including each frame's reference latents."""
 
     def __init__(self, forward):
         self.forward = forward
@@ -71,7 +71,8 @@ class FastKlein:
     def __init__(self, pipe):
         self.pipe = pipe
         self.prompts = OrderedDict()
-        self.denoiser = DenoiserGraph(pipe.transformer.forward)
+        self.denoiser = None
+        self.graph_key = None
         self.stream = None
         self.cache_hit = False
 
@@ -86,12 +87,21 @@ class FastKlein:
         return self.prompts[prompt]
 
     @contextmanager
-    def activate(self, width, height):
-        # The owner runs requests serially. Restore the shared transformer even
-        # on failure, and never capture an arbitrary size or an edit.
-        if (width, height) != (512, 512) or self.pipe._execution_device.type != "cuda":
+    def activate(self, width, height, *, edit=False):
+        # Edits append reference tokens to the denoiser input. Keep only one
+        # graph resident, even if every user supplies a different canvas.
+        key = (width, height, edit)
+        if key != self.graph_key:
+            self.denoiser = None
+            self.graph_key = key
+        # Diffusers rescales references above 1 MP. Avoid holding a large
+        # graph pool alongside the VAE and full-resolution output latents.
+        supported = width * height <= 1024 * 1024 if edit else (width, height) == (512, 512)
+        if not supported or self.pipe._execution_device.type != "cuda":
             yield
             return
+        if self.denoiser is None:
+            self.denoiser = DenoiserGraph(self.pipe.transformer.forward)
         if self.stream is None:
             self.stream = torch.cuda.Stream()
         previous = torch.cuda.current_stream()

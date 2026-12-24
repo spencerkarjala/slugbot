@@ -37,7 +37,7 @@ def build_parser():
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--download-only", action="store_true")
     parser.add_argument("--offload", action="store_true", help="use CPU offload instead of GPU residency")
-    parser.add_argument("--fast", action="store_true", help="experimental resident text-to-image path")
+    parser.add_argument("--fast", action="store_true", help="experimental acceleration for resident Klein")
     parser.add_argument("--prompt")
     parser.add_argument("--output", default="output.png")
     parser.add_argument("--init_image")
@@ -51,8 +51,8 @@ def build_parser():
 
 
 def validate_args(args):
-    if type(args.fast) is not bool or (args.fast and (args.init_image is not None or args.offload)):
-        raise ValueError("--fast requires resident text-to-image generation")
+    if type(args.fast) is not bool or (args.fast and args.offload):
+        raise ValueError("--fast requires a resident Klein model")
     if not isinstance(args.prompt, str) or not args.prompt.strip():
         raise ValueError("prompt must be a nonempty string")
     parse_prompt_weight(args.prompt)
@@ -169,7 +169,7 @@ def generate_image(args, pipe, fast=None):
         previous_decode = pipe.vae.__dict__.get("decode")
         pipe.vae.decode = checked_decode
         try:
-            execution = fast.activate(width, height) if fast else nullcontext()
+            execution = fast.activate(width, height, edit=reference is not None) if fast else nullcontext()
             with execution, weight_clean_prediction(pipe.scheduler, weight):
                 conditioning = {"prompt_embeds": fast.embeddings(prompt)} if fast else {"prompt": prompt}
                 result = pipe(

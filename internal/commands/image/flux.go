@@ -20,6 +20,7 @@ import (
 // FluxParams holds parsed arguments for Flux image generation
 type FluxParams struct {
 	Model         FluxModel
+	Fast          bool
 	Strength      float64
 	Width         int
 	Height        int
@@ -176,7 +177,7 @@ func makeFluxFilename(params *FluxParams, timestamp int64) string {
 	return fmt.Sprintf("flux-%s-%d.png", baseString, timestamp)
 }
 
-func fluxUsage(model FluxModel, edit bool) string {
+func fluxUsage(model FluxModel, edit, fast bool) string {
 	command, modelName := ".simagine", "FLUX.1 Schnell"
 	if edit {
 		command = ".sedit"
@@ -187,7 +188,15 @@ func fluxUsage(model FluxModel, edit bool) string {
 		modelName = "FLUX.2 Klein 4B"
 		guidance = "  --guidance <float> Must be 1 (default: 1)\n"
 	}
+	if fast {
+		command += "hack"
+	}
 	result := fmt.Sprintf("Usage: `%s [flags] <prompt>`\nUses %s.\n", command, modelName)
+	if fast && edit {
+		result += "Experimental editing with prompt caching across frames. CUDA graph replay supports up to 1,048,576 pixels after padding.\n"
+	} else if fast {
+		result += "Experimental text-to-image generation. CUDA graph replay targets 512×512.\n"
+	}
 	if edit {
 		result += "Reply to an image, GIF, or video, or attach one. GIFs and videos are edited frame by frame.\n"
 		if model == FluxKlein {
@@ -226,12 +235,7 @@ func (c *FluxImagineCommand) SetContext(ctx commands.Command) {
 }
 
 func (c *FluxImagineCommand) Usage() string {
-	usage := fluxUsage(c.Model, false)
-	if c.Fast {
-		return strings.Replace(usage, ".simagine2", ".simagine2hack", 1) +
-			"\nExperimental text-to-image generation. CUDA graph replay targets 512×512."
-	}
-	return usage
+	return fluxUsage(c.Model, false, c.Fast)
 }
 
 func (c *FluxImagineCommand) Validate() error {
@@ -284,8 +288,8 @@ func (c *FluxImagineCommand) Apply() error {
 
 	progressFile := fp.FilePath
 
+	params.Fast = c.Fast
 	request := newFluxWorkerRequest(params, outFile, progressFile, "")
-	request.Fast = c.Fast
 	if err := persistentFluxWorker.run(request, c.ConfirmModelSwitch); err != nil {
 		err = fmt.Errorf("error during image generation: %w", err)
 		slog.Error(err.Error())
@@ -299,6 +303,7 @@ func (c *FluxImagineCommand) Apply() error {
 // FluxEditCommand handles image-to-image editing
 type FluxEditCommand struct {
 	Model FluxModel
+	Fast  bool
 	commands.Command
 	traits.Promptable
 }
@@ -315,7 +320,7 @@ func (c *FluxEditCommand) SetContext(ctx commands.Command) {
 }
 
 func (c *FluxEditCommand) Usage() string {
-	return fluxUsage(c.Model, true)
+	return fluxUsage(c.Model, true, c.Fast)
 }
 
 func (c *FluxEditCommand) Validate() error {
@@ -356,6 +361,7 @@ func (c *FluxEditCommand) Apply() error {
 		return err
 	}
 
+	params.Fast = c.Fast
 	input, cleanup, err := media.FindImageEditInput(c.Session, c.Message)
 	if err != nil {
 		return fmt.Errorf("reply to an image, GIF, or video, or attach one: %w", err)

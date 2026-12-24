@@ -42,7 +42,7 @@ type fluxWorkerRequest struct {
 
 func newFluxWorkerRequest(params *FluxParams, output, progress, initImage string) fluxWorkerRequest {
 	request := fluxWorkerRequest{
-		Model:  params.Model,
+		Model: params.Model, Fast: params.Fast,
 		Prompt: params.Prompt, Output: output, ProgressFile: progress,
 		Width: params.Width, Height: params.Height, Steps: params.Steps,
 		GuidanceScale: params.GuidanceScale, Seed: params.Seed,

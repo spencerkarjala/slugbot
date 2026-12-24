@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	modelexec "slugbot/internal/exec"
+	"slugbot/internal/media"
 )
 
 func approveSwitch() error { return nil }
@@ -33,6 +34,7 @@ func TestFluxWorkerHelper(t *testing.T) {
 		defer file.Close()
 	}
 	scanner := bufio.NewScanner(os.Stdin)
+	var frameSeed int64 = -1
 	for scanner.Scan() {
 		var request fluxWorkerRequest
 		if json.Unmarshal(scanner.Bytes(), &request) != nil {
@@ -48,7 +50,19 @@ func TestFluxWorkerHelper(t *testing.T) {
 			fmt.Println(fluxWorkerResponsePrefix + `{"ok":false,"error":"synthetic CUDA failure"}`)
 			continue
 		}
-		if err := os.WriteFile(request.Output, scanner.Bytes(), 0600); err != nil {
+		data := scanner.Bytes()
+		if request.Prompt == "fast frame test" {
+			if !request.Fast || request.Seed < 0 || (frameSeed >= 0 && frameSeed != request.Seed) {
+				os.Exit(5)
+			}
+			frameSeed = request.Seed
+			var err error
+			data, err = os.ReadFile(request.InitImage)
+			if err != nil {
+				os.Exit(6)
+			}
+		}
+		if err := os.WriteFile(request.Output, data, 0600); err != nil {
 			os.Exit(4)
 		}
 		fmt.Println("library diagnostic output")
@@ -116,9 +130,13 @@ func TestKleinFastModeIsPerRequest(t *testing.T) {
 	w, starts := newTestFluxWorker(t)
 	params, err := parseFluxArgs(strings.Fields("--seed 42 a kettle :-1.35"), FluxKlein)
 	require.NoError(t, err)
-	for _, fast := range []bool{false, true, true, false} {
-		req := newFluxWorkerRequest(params, filepath.Join(t.TempDir(), "request.json"), "", "")
-		req.Fast = fast
+	for i, fast := range []bool{false, true, true, false} {
+		params.Fast = fast
+		input := ""
+		if i >= 2 {
+			input = "source.png"
+		}
+		req := newFluxWorkerRequest(params, filepath.Join(t.TempDir(), "request.json"), "", input)
 		require.NoError(t, w.run(req, approveSwitch))
 		data, err := os.ReadFile(req.Output)
 		require.NoError(t, err)
@@ -129,10 +147,35 @@ func TestKleinFastModeIsPerRequest(t *testing.T) {
 		} else {
 			require.NotContains(t, payload, "fast")
 		}
-		require.NotContains(t, payload, "init_image")
+		if input == "" {
+			require.NotContains(t, payload, "init_image")
+		} else {
+			require.Equal(t, input, payload["init_image"])
+		}
 		require.Equal(t, "a kettle :-1.35", payload["prompt"])
 	}
 	require.Equal(t, 1, *starts)
+}
+
+func TestKleinFastAnimationReusesWorkerAndSeed(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s required", tool)
+		}
+	}
+	dir := t.TempDir()
+	video := media.VideoFile{Kind: media.KindVideo, WorkDir: dir, Path: filepath.Join(dir, "in.mp4"), Output: filepath.Join(dir, "out.mp4")}
+	require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=64x32:r=10:d=0.3", video.Path).Run())
+	w, starts := newTestFluxWorker(t)
+	params, err := parseFluxArgs(strings.Fields("fast frame test"), FluxKlein)
+	require.NoError(t, err)
+	params.Fast = true
+	var frames []int
+	err = w.editAnimation(&video, params, func(frame, total int) { frames = append(frames, frame) }, approveSwitch)
+	require.NoError(t, err)
+	require.Equal(t, []int{1, 2, 3}, frames)
+	require.Equal(t, 1, *starts)
+	require.FileExists(t, video.Output)
 }
 
 func TestKleinFrontendOptions(t *testing.T) {

@@ -52,7 +52,11 @@ class FastKleinTests(unittest.TestCase):
             self.assertEqual(encode.call_count, 6)
 
     def test_worker_switches_without_reloading_or_leaking_fast_mode(self):
-        requests = [{"prompt": "kettle", "fast": True}] * 2 + [{"prompt": "kettle", "init_image": "src.png"}]
+        requests = [
+            {"prompt": "kettle", "fast": True},
+            {"prompt": "kettle", "fast": True, "init_image": "frame.png"},
+            {"prompt": "kettle", "init_image": "src.png"},
+        ]
         responses = io.StringIO()
         with patch("sys.stdin", io.StringIO("\n".join(map(json.dumps, requests)))), \
              contextlib.redirect_stdout(responses), contextlib.redirect_stderr(io.StringIO()), \
@@ -66,16 +70,18 @@ class FastKleinTests(unittest.TestCase):
         self.assertEqual(generate.call_count, 3)
         for call in generate.call_args_list[:2]:
             self.assertIs(call.args[2], fast.return_value)
+        self.assertEqual(generate.call_args_list[1].args[0].init_image, "frame.png")
         self.assertIsNone(generate.call_args.args[2])
         collect.assert_called_once()
         cuda.empty_cache.assert_called_once()
         self.assertEqual(responses.getvalue().count('"ok": true'), 3)
 
-    def test_fast_mode_rejects_image_and_offload(self):
-        for extra in [["--init_image", "kettle.png"], ["--offload"]]:
-            args = worker.build_parser().parse_args(["--fast", "--prompt", "kettle"] + extra)
-            with self.assertRaisesRegex(ValueError, "resident text-to-image"):
-                worker.validate_args(args)
+    def test_fast_mode_supports_edits_but_requires_residency(self):
+        args = worker.build_parser().parse_args(["--fast", "--prompt", "kettle", "--init_image", "kettle.png"])
+        worker.validate_args(args)
+        args.offload = True
+        with self.assertRaisesRegex(ValueError, "resident Klein"):
+            worker.validate_args(args)
 
     @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA graph support")
     @torch.inference_mode()
@@ -93,6 +99,21 @@ class FastKleinTests(unittest.TestCase):
                 torch.testing.assert_close(pred, a * b + c)
             self.assertNotIn("forward", net.__dict__)
         self.assertIsNotNone(fast.denoiser.graph)
+        text_graph = fast.denoiser
+        for size in [(512, 512), (320, 208)]:
+            for i in range(1, 6):
+                with fast.activate(*size, edit=True):
+                    # A fresh reference is appended to the same noisy latent each frame.
+                    latent = torch.zeros(4, device="cuda")
+                    inputs = torch.cat((latent, latent + i))
+                    pred, = net(hidden_states=inputs, timestep=latent.new_ones(1),
+                                encoder_hidden_states=latent.new_zeros(1), return_dict=False)
+                    torch.testing.assert_close(pred, inputs)
+            self.assertIsNot(fast.denoiser, text_graph)
+            self.assertIsNotNone(fast.denoiser.graph)
+        with fast.activate(1280, 1024, edit=True):
+            self.assertNotIn("forward", net.__dict__)
+            self.assertIsNone(fast.denoiser)
         with fast.activate(384, 512):
             self.assertNotIn("forward", net.__dict__)
         with self.assertRaisesRegex(ValueError, "failed"):

@@ -56,6 +56,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	".simagine2":     func() commands.CommandHandler { return &image.FluxImagineCommand{Model: image.FluxKlein} },
 	".simagine2hack": func() commands.CommandHandler { return &image.FluxImagineCommand{Model: image.FluxKlein, Fast: true} },
 	".sedit2":        func() commands.CommandHandler { return &image.FluxEditCommand{Model: image.FluxKlein} },
+	".sedit2hack":    func() commands.CommandHandler { return &image.FluxEditCommand{Model: image.FluxKlein, Fast: true} },
 	".svideo":        func() commands.CommandHandler { return &video.MiniMaxCommand{} },
 	".scodi":         func() commands.CommandHandler { return &audio.CodiCommand{} },
 	".scodi2":        func() commands.CommandHandler { return &audio.Codi2Command{} },
