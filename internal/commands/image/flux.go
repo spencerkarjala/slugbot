@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -372,31 +371,20 @@ func (c *FluxEditCommand) Apply() error {
 	outFile := makeFluxFilename(params, timestamp)
 
 	initMsgString := fmt.Sprintf("Editing image with prompt: `%s`...", params.Prompt)
-	fp, err := c.StartProgress(initMsgString)
-	if err != nil {
-		return fmt.Errorf("failed to start progress poller: %w", err)
-	}
-	defer fp.Stop()
-
 	if input.Kind == media.KindGif || input.Kind == media.KindVideo {
-		if fp.FilePath != "" {
-			defer os.Remove(fp.FilePath)
-		}
-		var lastUpdate time.Time
-		progress := func(frame, total int) {
-			if frame == total || time.Since(lastUpdate) >= 3*time.Second {
-				if err := fp.Update(fmt.Sprintf("Editing frame %d/%d", frame, total)); err != nil {
-					slog.Warn("Could not update frame edit progress: ", err)
-				}
-				lastUpdate = time.Now()
-			}
-		}
-		if err := persistentFluxWorker.editAnimation(input, params, progress, c.ConfirmModelSwitch); err != nil {
+		progress := c.StartFrameProgress(initMsgString)
+		defer progress.Stop()
+		if err := persistentFluxWorker.editAnimation(input, params, progress.Report, c.ConfirmModelSwitch); err != nil {
 			return fmt.Errorf("error editing frames: %w", err)
 		}
 		return c.ReplyFile(input.Output, strings.TrimSuffix(outFile, ".png")+filepath.Ext(input.Output))
 	}
 
+	fp, err := c.StartProgress(initMsgString)
+	if err != nil {
+		return fmt.Errorf("failed to start progress poller: %w", err)
+	}
+	defer fp.Stop()
 	request := newFluxWorkerRequest(params, outFile, fp.FilePath, input.Path)
 	if err := persistentFluxWorker.run(request, c.ConfirmModelSwitch); err != nil {
 		err = fmt.Errorf("error during image editing: %w", err)

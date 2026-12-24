@@ -14,8 +14,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	modelexec "slugbot/internal/exec"
+	"slugbot/internal/io/slog"
 	"slugbot/internal/media"
 )
 
@@ -154,21 +156,50 @@ func (w *fluxWorker) editAnimation(file *media.VideoFile, params *FluxParams, pr
 	// Keep one model resident across the clip. Each request completes before
 	// the next frame is staged, so the GPU only sees ordinary still edits.
 	return modelexec.Models.RunResident(w, fmt.Sprint(params.Model), confirm, func() error {
-		if params.Fast && params.Model == FluxKlein {
-			return w.editFastFrames(file, params, seed, progress)
-		}
-		return file.EditRGBFrames(func(input, output string, frame, total int) error {
+		// Time inside the resident slot, excluding queue, confirmation and upload.
+		start := time.Now()
+		var workerTime time.Duration
+		var frames, requests int
+		report := func(frame, total int) {
+			frames = frame
 			progress(frame, total)
-			request := newFluxWorkerRequest(params, output, "", input)
-			request.Seed = seed
-			return w.runRequest(request)
-		})
+		}
+		run := func(req fluxWorkerRequest) error {
+			t := time.Now()
+			err := w.runRequest(req)
+			workerTime += time.Since(t)
+			requests++
+			return err
+		}
+		command := ".sedit"
+		if params.Model == FluxKlein {
+			command = ".sedit2"
+		}
+		var err error
+		if params.Fast && params.Model == FluxKlein {
+			command = ".sedit2hack"
+			err = editFastFrames(file, params, seed, report, run)
+		} else {
+			err = file.EditRGBFrames(func(input, output string, frame, total int) error {
+				report(frame, total)
+				request := newFluxWorkerRequest(params, output, "", input)
+				request.Seed = seed
+				return run(request)
+			})
+		}
+		if err == nil && frames > 0 {
+			elapsed := time.Since(start)
+			slog.Info(fmt.Sprintf("%s animation: %d frames, %d worker calls, %d steps, %.2fs total (%.3fs/frame), %.2fs worker, %.2fs other",
+				command, frames, requests, params.Steps, elapsed.Seconds(), elapsed.Seconds()/float64(frames),
+				workerTime.Seconds(), (elapsed - workerTime).Seconds()))
+		}
+		return err
 	})
 }
 
 // editFastFrames exchanges packed RGBA with the resident worker. The seed,
 // prompt and geometry are fixed for the clip, so exact repeats need no inference.
-func (w *fluxWorker) editFastFrames(file *media.VideoFile, params *FluxParams, seed int64, progress func(int, int)) error {
+func editFastFrames(file *media.VideoFile, params *FluxParams, seed int64, progress func(int, int), run func(fluxWorkerRequest) error) error {
 	input := filepath.Join(file.WorkDir, "frame.rgba")
 	output := filepath.Join(file.WorkDir, "edit.rgba")
 	req := newFluxWorkerRequest(params, output, "", input)
@@ -185,7 +216,7 @@ func (w *fluxWorker) editFastFrames(file *media.VideoFile, params *FluxParams, s
 			return nil, err
 		}
 		req.FrameSize = &size
-		if err := w.runRequest(req); err != nil {
+		if err := run(req); err != nil {
 			return nil, err
 		}
 		pixels, err := os.ReadFile(output)
