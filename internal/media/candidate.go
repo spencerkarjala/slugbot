@@ -16,6 +16,8 @@ type Candidate struct {
 	Filename  string
 	Source    Source
 	YouTubeID string
+	// Nonzero for alternative representations of the same embed in a message.
+	embedGroup int
 	// A Discord GIFV animation whose source is a video but whose reply is an animated image.
 	videoBackedGIF bool
 }

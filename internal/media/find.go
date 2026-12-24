@@ -40,8 +40,16 @@ func find(session *discordgo.Session, msg *discordgo.MessageCreate, reqs []Reque
 	}
 
 	consume := func(candidates []Candidate) bool {
+		// One embed can offer a GIF, its backing video, and a poster. Only
+		// one of these may fill a slot, even for a multi-input command.
+		var usedEmbed int
+		usedURLs := make(map[string]bool)
 		for _, cand := range candidates {
 			if cand.Kind == KindUnknown {
+				continue
+			}
+			if cand.embedGroup != 0 && (cand.embedGroup == usedEmbed || usedURLs[cand.URL]) {
+				usedEmbed = cand.embedGroup
 				continue
 			}
 			for i, r := range reqs {
@@ -56,6 +64,8 @@ func find(session *discordgo.Session, msg *discordgo.MessageCreate, reqs []Reque
 					continue
 				}
 				results[i] = append(results[i], cand)
+				usedEmbed = cand.embedGroup
+				usedURLs[cand.URL] = true
 				remaining[i]--
 				break
 			}

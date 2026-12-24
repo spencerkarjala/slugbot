@@ -14,8 +14,11 @@ func walkMessage(msg *discordgo.Message) []Candidate {
 		return nil
 	}
 	var embeds, out []Candidate
-	for _, embed := range msg.Embeds {
-		embeds = append(embeds, candidatesFromEmbed(embed)...)
+	for i, embed := range msg.Embeds {
+		for _, candidate := range candidatesFromEmbed(embed) {
+			candidate.embedGroup = i + 1
+			embeds = append(embeds, candidate)
+		}
 	}
 	for _, raw := range links.URLs(msg.Content) {
 		if c := VideoLink(raw); c.Kind != KindUnknown {
