@@ -110,6 +110,29 @@ func TestFluxWeightedPromptReachesWorkerFromCommandParser(t *testing.T) {
 	require.Equal(t, 1, *starts)
 }
 
+func TestKleinFastModeIsPerRequest(t *testing.T) {
+	w, starts := newTestFluxWorker(t)
+	params, err := parseFluxArgs(strings.Fields("--seed 42 a kettle :-1.35"), FluxKlein)
+	require.NoError(t, err)
+	for _, fast := range []bool{false, true, true, false} {
+		req := newFluxWorkerRequest(params, filepath.Join(t.TempDir(), "request.json"), "", "")
+		req.Fast = fast
+		require.NoError(t, w.run(req))
+		data, err := os.ReadFile(req.Output)
+		require.NoError(t, err)
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(data, &payload))
+		if fast {
+			require.Equal(t, true, payload["fast"])
+		} else {
+			require.NotContains(t, payload, "fast")
+		}
+		require.NotContains(t, payload, "init_image")
+		require.Equal(t, "a kettle :-1.35", payload["prompt"])
+	}
+	require.Equal(t, 1, *starts)
+}
+
 func TestKleinFrontendOptions(t *testing.T) {
 	for _, input := range []string{"--strength 0.75 cat", "--negative dog cat", "--guidance 3.5 cat", "--width 513 cat"} {
 		_, err := parseFluxArgs(strings.Fields(input), FluxKlein)

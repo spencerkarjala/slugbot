@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 import time
 import traceback
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 
 # Required by deterministic cuBLAS kernels; set before CUDA is initialized.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -24,6 +24,7 @@ from transformers import Qwen3Config, Qwen3ForCausalLM
 from klein_prompt_weight import parse_prompt_weight, weight_clean_prediction
 from checkpoint_loader import iter_checkpoint, load_checkpoint
 from image_geometry import prepare_image
+from klein_fast import FastKlein
 
 MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"
 MODEL_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
@@ -36,6 +37,7 @@ def build_parser():
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--download-only", action="store_true")
     parser.add_argument("--offload", action="store_true", help="use CPU offload instead of GPU residency")
+    parser.add_argument("--fast", action="store_true", help="experimental resident text-to-image path")
     parser.add_argument("--prompt")
     parser.add_argument("--output", default="output.png")
     parser.add_argument("--init_image")
@@ -49,6 +51,8 @@ def build_parser():
 
 
 def validate_args(args):
+    if type(args.fast) is not bool or (args.fast and (args.init_image is not None or args.offload)):
+        raise ValueError("--fast requires resident text-to-image generation")
     if not isinstance(args.prompt, str) or not args.prompt.strip():
         raise ValueError("prompt must be a nonempty string")
     parse_prompt_weight(args.prompt)
@@ -124,22 +128,27 @@ def load_pipeline(offload=False):
 
 
 @torch.inference_mode()
-def generate_image(args, pipe):
+def generate_image(args, pipe, fast=None):
     prompt, weight = parse_prompt_weight(args.prompt)
     seed = args.seed if args.seed >= 0 else int.from_bytes(os.urandom(4), "little")
     generator = torch.Generator(device="cuda").manual_seed(seed)
     print(f"Klein seed: {seed}; clean-prediction weight: {weight:g}", flush=True)
     reference, output_size, (width, height) = prepare_image(args.init_image, args.width, args.height)
 
+    step_checks = []
+
     def on_step_end(pipeline, step, timestep, callback_kwargs):
-        require_finite(callback_kwargs["latents"], "denoiser")
+        if fast is None:
+            require_finite(callback_kwargs["latents"], "denoiser")
+        else:
+            # Keep the checks on device until decode, avoiding a sync per step.
+            step_checks.append(torch.isfinite(callback_kwargs["latents"]).all())
         if args.progress_file:
             Path(args.progress_file).write_text(f"`Klein: {step + 1}/{args.steps} steps`")
         return callback_kwargs
 
     try:
-        # Keep encoding inside the native pipeline call. Inspect its output
-        # without changing embeddings or introducing a separate encoding pass.
+        # The normal path always uses the pipeline's native prompt encoding.
         original_encode = pipe.encode_prompt
         previous_encode = pipe.__dict__.get("encode_prompt")
 
@@ -160,9 +169,11 @@ def generate_image(args, pipe):
         previous_decode = pipe.vae.__dict__.get("decode")
         pipe.vae.decode = checked_decode
         try:
-            with weight_clean_prediction(pipe.scheduler, weight):
+            execution = fast.activate(width, height) if fast else nullcontext()
+            with execution, weight_clean_prediction(pipe.scheduler, weight):
+                conditioning = {"prompt_embeds": fast.embeddings(prompt)} if fast else {"prompt": prompt}
                 result = pipe(
-                    prompt=prompt, image=reference,
+                    **conditioning, image=reference,
                     width=width, height=height,
                     num_inference_steps=args.steps, guidance_scale=1.0,
                     generator=generator, output_type="pt",
@@ -177,10 +188,13 @@ def generate_image(args, pipe):
                 del pipe.vae.decode
             else:
                 pipe.vae.decode = previous_decode
+        if step_checks and not torch.stack(step_checks).all().item():
+            raise RuntimeError("denoiser produced NaN or infinity; refusing to save an invalid image")
         require_finite(result.images, "output")
         pixels = result.images[0].permute(1, 2, 0).float().cpu().numpy()
         image = Image.fromarray((pixels * 255).round().astype("uint8"))
-        image.crop((0, 0, *output_size)).save(args.output)
+        save_options = {"compress_level": 1} if fast else {}
+        image.crop((0, 0, *output_size)).save(args.output, **save_options)
     finally:
         if reference is not None:
             reference.close()
@@ -191,6 +205,7 @@ def generate_image(args, pipe):
 def serve_worker(parser, offload=False):
     protocol_out = sys.stdout
     pipe = None
+    fast = None
     for line in sys.stdin:
         try:
             with redirect_stdout(sys.stderr):
@@ -198,19 +213,30 @@ def serve_worker(parser, offload=False):
                 if not isinstance(request, dict):
                     raise ValueError("worker request must be a JSON object")
                 args = parser.parse_args([])
-                allowed = {"prompt", "output", "init_image", "progress_file", "width", "height", "steps", "guidance_scale", "seed"}
+                allowed = {"prompt", "output", "init_image", "progress_file", "width", "height", "steps", "guidance_scale", "seed", "fast"}
                 if request.keys() - allowed:
                     raise ValueError(f"unsupported Klein options: {sorted(request.keys() - allowed)}")
                 vars(args).update(request)
+                args.offload = offload
                 validate_args(args)
                 if pipe is None:
                     pipe = load_pipeline(offload)
+                if args.fast and fast is None:
+                    fast = FastKlein(pipe)
+                elif not args.fast:
+                    # Release graph buffers and cached prompts before regular edits.
+                    fast = None
                 torch.cuda.reset_peak_memory_stats()
                 started = time.perf_counter()
-                generate_image(args, pipe)
-                gc.collect()
-                torch.cuda.empty_cache()
-                print(f"Klein request: {time.perf_counter() - started:.2f}s; idle: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB; peak: {torch.cuda.max_memory_allocated() / 1024**3:.2f} GiB", flush=True)
+                generate_image(args, pipe, fast)
+                if not fast:
+                    gc.collect()
+                    torch.cuda.empty_cache()
+                elapsed = time.perf_counter() - started
+                label = "Klein fast" if fast else "Klein"
+                print(f"{label} request: {elapsed:.2f}s; idle: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB; "
+                      f"peak: {torch.cuda.max_memory_allocated() / 1024**3:.2f} GiB"
+                      + (f"; prompt cache hit: {fast.cache_hit}" if fast else ""), flush=True)
             response = {"ok": True}
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
@@ -233,7 +259,8 @@ def main():
         serve_worker(parser, args.offload)
     else:
         validate_args(args)
-        generate_image(args, load_pipeline(args.offload))
+        pipe = load_pipeline(args.offload)
+        generate_image(args, pipe, FastKlein(pipe) if args.fast else None)
 
 
 if __name__ == "__main__":

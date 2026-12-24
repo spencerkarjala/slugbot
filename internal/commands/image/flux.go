@@ -209,6 +209,7 @@ func fluxUsage(model FluxModel, edit bool) string {
 // FluxImagineCommand handles text-to-image generation
 type FluxImagineCommand struct {
 	Model FluxModel
+	Fast  bool
 	commands.Command
 	traits.Promptable
 }
@@ -225,7 +226,12 @@ func (c *FluxImagineCommand) SetContext(ctx commands.Command) {
 }
 
 func (c *FluxImagineCommand) Usage() string {
-	return fluxUsage(c.Model, false)
+	usage := fluxUsage(c.Model, false)
+	if c.Fast {
+		return strings.Replace(usage, ".simagine2", ".sedit2hack", 1) +
+			"\nExperimental text-to-image generation. CUDA graph replay targets 512×512."
+	}
+	return usage
 }
 
 func (c *FluxImagineCommand) Validate() error {
@@ -279,6 +285,7 @@ func (c *FluxImagineCommand) Apply() error {
 	progressFile := fp.FilePath
 
 	request := newFluxWorkerRequest(params, outFile, progressFile, "")
+	request.Fast = c.Fast
 	if err := persistentFluxWorker.run(request); err != nil {
 		err = fmt.Errorf("error during image generation: %w", err)
 		slog.Error(err.Error())

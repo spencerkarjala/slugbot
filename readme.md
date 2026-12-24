@@ -1,3 +1,15 @@
+## Experimental Klein text-to-image
+
+`.sedit2hack --seed 42 a blue kettle` takes the same text and flags as
+`.simagine2`. Both share the resident FLUX.2 Klein 4B worker. Use
+`.sedit2` for image edits.
+
+The experiment stops Qwen at the last layer Klein uses, caches the four
+most recent prompt embeddings, and uses CUDA graph replay for 512×512
+denoising. Other sizes still use the faster text encoder. A regular Klein
+request releases the experimental cache and graph. To compare warm requests,
+run each command several times in a row and check the worker timings.
+
 ## Text to video
 
 `.svideo a red paper boat drifting across a blue pond` generates a silent

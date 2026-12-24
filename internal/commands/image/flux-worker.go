@@ -27,6 +27,7 @@ const (
 
 type fluxWorkerRequest struct {
 	Model         FluxModel `json:"-"`
+	Fast          bool      `json:"fast,omitempty"`
 	Prompt        string    `json:"prompt"`
 	Output        string    `json:"output"`
 	ProgressFile  string    `json:"progress_file,omitempty"`

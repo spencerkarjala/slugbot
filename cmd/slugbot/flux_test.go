@@ -16,6 +16,7 @@ func TestFluxCommandModels(t *testing.T) {
 		{".simagine", image.FluxSchnell, false},
 		{".sedit", image.FluxSchnell, true},
 		{".simagine2", image.FluxKlein, false},
+		{".sedit2hack", image.FluxKlein, false},
 		{".sedit2", image.FluxKlein, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -28,6 +29,7 @@ func TestFluxCommandModels(t *testing.T) {
 				imagine, ok := command.(*image.FluxImagineCommand)
 				require.True(t, ok)
 				require.Equal(t, tc.model, imagine.Model)
+				require.Equal(t, tc.name == ".sedit2hack", imagine.Fast)
 			}
 			require.Contains(t, command.Usage(), "`"+tc.name+" [flags]")
 		})
