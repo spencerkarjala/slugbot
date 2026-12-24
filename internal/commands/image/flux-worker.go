@@ -34,6 +34,7 @@ type fluxWorkerRequest struct {
 	Model         FluxModel `json:"-"`
 	Fast          bool      `json:"fast,omitempty"`
 	FrameSize     *[2]int   `json:"frame_size,omitempty"`
+	FrameCache    string    `json:"frame_cache,omitempty"`
 	Prompt        string    `json:"prompt"`
 	Output        string    `json:"output"`
 	ProgressFile  string    `json:"progress_file,omitempty"`
@@ -210,12 +211,24 @@ func editFastFrames(file *media.VideoFile, params *FluxParams, seed int64, progr
 		progress(frame, total)
 		size := [2]int{src.Rect.Dx(), src.Rect.Dy()}
 		if result != nil && *req.FrameSize == size && bytes.Equal(previous, src.Pix) {
+			if frame == total && req.FrameCache == "reuse" {
+				// A repeated final frame needs no inference, but its clip
+				// can still own several GiB on the resident worker.
+				req.FrameCache = "release"
+				return result, run(req)
+			}
 			return result, nil
 		}
 		if err := os.WriteFile(input, src.Pix, 0600); err != nil {
 			return nil, err
 		}
 		req.FrameSize = &size
+		if !params.Exact && total > 1 {
+			req.FrameCache = "reuse"
+			if frame == total {
+				req.FrameCache = "last"
+			}
+		}
 		if err := run(req); err != nil {
 			return nil, err
 		}

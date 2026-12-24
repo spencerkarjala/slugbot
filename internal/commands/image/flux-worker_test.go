@@ -53,6 +53,9 @@ func TestFluxWorkerHelper(t *testing.T) {
 		}
 		data := scanner.Bytes()
 		if request.Prompt == "fast frame test" {
+			if edits > 1 || request.FrameCache != []string{"reuse", "last"}[edits] {
+				os.Exit(8)
+			}
 			if !request.Fast || request.FrameSize == nil || request.Seed < 0 || (frameSeed >= 0 && frameSeed != request.Seed) {
 				os.Exit(5)
 			}
@@ -189,6 +192,53 @@ func TestKleinFastAnimationReusesWorkerAndSeed(t *testing.T) {
 	n, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames", "-of", "csv=p=0", video.Output).Output()
 	require.NoError(t, err)
 	require.Equal(t, "3", strings.TrimSpace(string(n)))
+}
+
+func TestKleinExactAnimationFlag(t *testing.T) {
+	cmd := FluxEditCommand{Model: FluxKlein, Fast: true}
+	params, err := cmd.parseArgs(strings.Fields("--seed 123 --exact a kettle"))
+	require.NoError(t, err)
+	require.True(t, params.Fast)
+	require.True(t, params.Exact)
+	require.Equal(t, "a kettle", params.Prompt)
+	require.Contains(t, cmd.Usage(), "--exact")
+	cmd.Fast = false
+	params, err = cmd.parseArgs(strings.Fields("--exact a kettle"))
+	require.NoError(t, err)
+	require.False(t, params.Exact)
+	require.Equal(t, "--exact a kettle", params.Prompt)
+	require.NotContains(t, cmd.Usage(), "--exact")
+}
+
+func TestKleinRepeatedFinalFrame(t *testing.T) {
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s required", tool)
+		}
+	}
+	for _, exact := range []bool{false, true} {
+		dir := t.TempDir()
+		video := media.VideoFile{Kind: media.KindVideo, WorkDir: dir, Path: filepath.Join(dir, "in.mp4"), Output: filepath.Join(dir, "out.mp4")}
+		require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+			"color=black:s=64x32:r=10:d=0.3", "-qp", "0", video.Path).Run())
+		var requests []string
+		params := FluxParams{Fast: true, Exact: exact, Model: FluxKlein}
+		err := editFastFrames(&video, &params, 42, func(int, int) {}, func(req fluxWorkerRequest) error {
+			requests = append(requests, req.FrameCache)
+			if req.FrameCache == "release" {
+				return nil
+			}
+			data, err := os.ReadFile(req.InitImage)
+			require.NoError(t, err)
+			return os.WriteFile(req.Output, data, 0600)
+		})
+		require.NoError(t, err)
+		if exact {
+			require.Equal(t, []string{""}, requests)
+		} else {
+			require.Equal(t, []string{"reuse", "release"}, requests)
+		}
+	}
 }
 
 func TestKleinFrontendOptions(t *testing.T) {

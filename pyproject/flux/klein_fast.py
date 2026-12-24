@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import torch
 from diffusers.models.transformers import transformer_flux2
+from klein_frames import FrameCache
 
 
 _display = ThreadPoolExecutor(max_workers=1, thread_name_prefix="klein-progress")
@@ -150,6 +151,23 @@ class FastKlein:
         self.graph_key = None
         self.stream = None
         self.cache_hit = False
+        self.frames = None
+
+    def prepare_frames(self, width, height, key, last):
+        if self.frames is not None and self.frames.key != key:
+            self.frames = None
+        if key is None or last or self.frames is not None:
+            return
+        # One BF16 key and value for 25 blocks per step, including 512
+        # prompt tokens. Leave room for the VAE and live activations.
+        tokens = 512 + 2 * (width // 16) * (height // 16)
+        required = tokens * 3072 * 2 * 2 * 25 * key.steps
+        if required > 3 * 1024**3:
+            return
+        free, _ = torch.cuda.mem_get_info()
+        available = free + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+        if required + 1536 * 1024**2 <= available:
+            self.frames = FrameCache(key, (height // 16, width // 16))
 
     def embeddings(self, prompt):
         self.cache_hit = prompt in self.prompts
@@ -162,10 +180,10 @@ class FastKlein:
         return self.prompts[prompt]
 
     @contextmanager
-    def activate(self, width, height, *, edit=False):
+    def activate(self, width, height, *, edit=False, frame_key=None, last=False):
         # Edits append reference tokens to the denoiser input. Keep only one
         # graph resident, even if every user supplies a different canvas.
-        key = (width, height, edit)
+        key = (width, height, edit, frame_key is not None)
         if key != self.graph_key:
             self.denoiser = None
             self.graph_key = key
@@ -173,9 +191,11 @@ class FastKlein:
         # graph pool alongside the VAE and full-resolution output latents.
         supported = width * height <= 1024 * 1024 if edit else (width, height) == (512, 512)
         if not supported or self.pipe._execution_device.type != "cuda":
+            self.frames = None
             yield
             return
-        if self.denoiser is None:
+        self.prepare_frames(width, height, frame_key, last)
+        if self.frames is None and self.denoiser is None:
             self.denoiser = DenoiserGraph(self.pipe.transformer.forward)
         if self.stream is None:
             self.stream = torch.cuda.Stream()
@@ -189,12 +209,21 @@ class FastKlein:
         try:
             with torch.cuda.stream(self.stream):
                 transformer_flux2.apply_rotary_emb = self.rotary
-                transformer.forward = self.denoiser
-                yield
+                if self.frames is not None:
+                    with self.frames.activate(transformer):
+                        yield
+                else:
+                    transformer.forward = self.denoiser
+                    yield
         finally:
             transformer_flux2.apply_rotary_emb = native
-            if original is None:
-                del transformer.forward
-            else:
-                transformer.forward = original
+            if self.frames is None:
+                if original is None:
+                    del transformer.forward
+                else:
+                    transformer.forward = original
             previous.wait_stream(self.stream)
+            if self.frames is not None:
+                print(f"Klein updated {self.frames.updated}/{width * height // 256} patches", file=sys.stderr)
+                if last:
+                    self.frames = None

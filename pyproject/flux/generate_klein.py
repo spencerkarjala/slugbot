@@ -25,6 +25,7 @@ from klein_prompt_weight import parse_prompt_weight, weight_clean_prediction
 from checkpoint_loader import iter_checkpoint, load_checkpoint
 from image_geometry import prepare_image
 from klein_fast import FastKlein, completed_step_progress
+from klein_frames import FrameKey
 
 MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"
 MODEL_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
@@ -41,7 +42,7 @@ def build_parser():
     parser.add_argument("--prompt")
     parser.add_argument("--output", default="output.png")
     parser.add_argument("--init_image")
-    parser.set_defaults(frame_size=None)  # Worker-only packed RGBA transport.
+    parser.set_defaults(frame_size=None, frame_cache=None)  # Worker-only packed RGBA transport.
     parser.add_argument("--progress_file")
     parser.add_argument("--width", type=int, help="Output width (default: input width, or 512 for txt2img)")
     parser.add_argument("--height", type=int, help="Output height (default: input height, or 512 for txt2img)")
@@ -72,6 +73,10 @@ def validate_args(args):
         raise ValueError("steps must be a positive integer")
     if type(args.seed) is not int:
         raise ValueError("seed must be an integer")
+    if args.frame_cache is not None and (
+        args.frame_cache not in ("reuse", "last", "release") or args.frame_size is None or args.seed < 0
+    ):
+        raise ValueError("frame_cache requires a seeded raw frame and reuse, last or release")
     if args.guidance_scale != 1.0:
         raise ValueError("distilled Klein 4B requires --guidance 1")
     for name in ("output", "init_image", "progress_file"):
@@ -177,7 +182,14 @@ def generate_image(args, pipe, fast=None):
         previous_decode = pipe.vae.__dict__.get("decode")
         pipe.vae.decode = checked_decode
         try:
-            execution = fast.activate(width, height, edit=reference is not None) if fast else nullcontext()
+            # The input path belongs to a unique clip directory. Only reuse
+            # predictions under the same conditioning, geometry and schedule.
+            frame_key = None
+            if args.frame_cache and weight == 1.0:
+                frame_key = FrameKey(args.init_image, prompt, seed, output_size, args.steps)
+            execution = fast.activate(
+                width, height, edit=reference is not None, frame_key=frame_key, last=args.frame_cache == "last"
+            ) if fast else nullcontext()
             progress = completed_step_progress(pipe) if args.frame_size is not None else nullcontext()
             with execution, progress, weight_clean_prediction(pipe.scheduler, weight):
                 conditioning = {"prompt_embeds": fast.embeddings(prompt)} if fast else {"prompt": prompt}
@@ -220,6 +232,24 @@ def generate_image(args, pipe, fast=None):
             Path(args.progress_file).unlink(missing_ok=True)
 
 
+def run_request(args, pipe, fast):
+    if args.frame_cache == "release":
+        fast.frames = None
+        return
+    try:
+        generate_image(args, pipe, fast)
+        return
+    except torch.cuda.OutOfMemoryError:
+        if not args.frame_cache:
+            raise
+    # Retry only after the traceback and cached tensors have been released.
+    print("Insufficient memory for frame reuse, retrying full edit", file=sys.stderr)
+    fast.frames = None
+    args.frame_cache = None
+    torch.cuda.empty_cache()
+    generate_image(args, pipe, fast)
+
+
 def serve_worker(parser, offload=False):
     protocol_out = sys.stdout
     pipe = None
@@ -231,7 +261,7 @@ def serve_worker(parser, offload=False):
                 if not isinstance(request, dict):
                     raise ValueError("worker request must be a JSON object")
                 args = parser.parse_args([])
-                allowed = {"prompt", "output", "init_image", "progress_file", "width", "height", "steps", "guidance_scale", "seed", "fast", "frame_size"}
+                allowed = {"prompt", "output", "init_image", "progress_file", "width", "height", "steps", "guidance_scale", "seed", "fast", "frame_size", "frame_cache"}
                 if request.keys() - allowed:
                     raise ValueError(f"unsupported Klein options: {sorted(request.keys() - allowed)}")
                 vars(args).update(request)
@@ -246,9 +276,10 @@ def serve_worker(parser, offload=False):
                     fast = None
                 torch.cuda.reset_peak_memory_stats()
                 started = time.perf_counter()
-                generate_image(args, pipe, fast)
+                run_request(args, pipe, fast)
                 if not fast:
                     gc.collect()
+                if not fast or args.frame_cache in ("last", "release"):
                     torch.cuda.empty_cache()
                 elapsed = time.perf_counter() - started
                 label = "Klein fast" if fast else "Klein"

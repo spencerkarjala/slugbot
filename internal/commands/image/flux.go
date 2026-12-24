@@ -6,6 +6,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 type FluxParams struct {
 	Model         FluxModel
 	Fast          bool
+	Exact         bool
 	Strength      float64
 	Width         int
 	Height        int
@@ -192,7 +194,7 @@ func fluxUsage(model FluxModel, edit, fast bool) string {
 	}
 	result := fmt.Sprintf("Usage: `%s [flags] <prompt>`\nUses %s.\n", command, modelName)
 	if fast && edit {
-		result += "Experimental editing with prompt caching across frames. CUDA graph replay supports up to 1,048,576 pixels after padding.\n"
+		result += "Experimental editing. Animations can reuse stable regions between frames for speed. Small differences are possible.\n"
 	} else if fast {
 		result += "Experimental text-to-image generation. CUDA graph replay targets 512×512.\n"
 	}
@@ -207,6 +209,9 @@ func fluxUsage(model FluxModel, edit, fast bool) string {
 		sizeDefault = "input image"
 	}
 	result += fmt.Sprintf("\nFlags:\n  --width <int>      Output width (default: %s)\n  --height <int>     Output height (default: %s)\n", sizeDefault, sizeDefault)
+	if fast && edit {
+		result += "  --exact            Disable approximate frame reuse\n"
+	}
 	result += "  --steps <int>      Inference steps (default: 4)\n" + guidance + "  --seed <int>       RNG seed (-1 for random)\n"
 	if edit && model == FluxSchnell {
 		result += "  --strength <float> Img2img strength 0–1 (default: 0.75)\n"
@@ -322,6 +327,19 @@ func (c *FluxEditCommand) Usage() string {
 	return fluxUsage(c.Model, true, c.Fast)
 }
 
+func (c *FluxEditCommand) parseArgs(args []string) (*FluxParams, error) {
+	exact := c.Fast && slices.Contains(args, "--exact")
+	if exact {
+		args = slices.DeleteFunc(args, func(arg string) bool { return arg == "--exact" })
+	}
+	params, err := parseFluxArgs(args, c.Model)
+	if err != nil {
+		return nil, err
+	}
+	params.Fast, params.Exact = c.Fast, exact
+	return params, nil
+}
+
 func (c *FluxEditCommand) Validate() error {
 	if c.Session == nil {
 		return fmt.Errorf("invalid session reference")
@@ -354,13 +372,12 @@ func (c *FluxEditCommand) Apply() error {
 		return c.Reply(c.Usage())
 	}
 
-	params, err := parseFluxArgs(parts[1:], c.Model)
+	params, err := c.parseArgs(parts[1:])
 	if err != nil {
 		slog.Error("failed to parse flux args: %v", err)
 		return err
 	}
 
-	params.Fast = c.Fast
 	input, cleanup, err := media.FindImageEditInput(c.Session, c.Message)
 	if err != nil {
 		return fmt.Errorf("reply to an image, GIF, or video, or attach one: %w", err)
