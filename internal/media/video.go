@@ -129,6 +129,17 @@ func (v *VideoFile) GetData() (*FrameData, error) {
 	return data, nil
 }
 
+// ConvertToGIF uses the same animated WebP presentation as Discord GIFs.
+func (v *VideoFile) ConvertToGIF() error {
+	return v.withRGBAFrames(func(data *FrameData) error {
+		if v.Kind == KindImage && len(data.Durations) == 1 {
+			data.Durations[0] = 50 * time.Millisecond
+		}
+		v.Kind = KindGif
+		return v.Encode(*data)
+	})
+}
+
 // Encode writes the final attachment from edited frames, without a palette or video intermediate.
 func (v *VideoFile) Encode(data FrameData) error {
 	return v.encodeFrames(data, data.rgbaFrame)

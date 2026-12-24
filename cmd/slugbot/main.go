@@ -49,6 +49,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	"```saudio":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
 	"```toml":      func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
 	".slimit":      func() commands.CommandHandler { return &audio.LimitCommand{} },
+	".sgif":        func() commands.CommandHandler { return &image.GifCommand{} },
 	".simagine":    func() commands.CommandHandler { return &image.FluxImagineCommand{} },
 	".sedit":       func() commands.CommandHandler { return &image.FluxEditCommand{} },
 	".simagine2":   func() commands.CommandHandler { return &image.FluxImagineCommand{Model: image.FluxKlein} },
@@ -285,7 +286,8 @@ func dispatchCommand(ctx commands.Command) error {
 	command := newCommand()
 	command.SetContext(ctx)
 
-	if prefix == ".sim" || prefix == ".sdebug" || prefix == ".smacro" || prefix == ".slimit" {
+	switch prefix {
+	case ".sim", ".sdebug", ".smacro", ".slimit", ".sgif":
 		if err := command.Apply(); err != nil {
 			command.HandleError(err)
 		}
