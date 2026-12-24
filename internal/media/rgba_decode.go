@@ -16,6 +16,10 @@ import (
 // owns Frames and closes it after encoding. FFmpeg sends pixels and timestamps on
 // separate pipes so neither raw frames nor timing manifests need temporary files.
 func (v *VideoFile) decodeRGBA() (*FrameData, error) {
+	return v.decodeRGBAWithBudget(frameMemoryBudget)
+}
+
+func (v *VideoFile) decodeRGBAWithBudget(budget int64) (*FrameData, error) {
 	times, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -42,7 +46,7 @@ func (v *VideoFile) decodeRGBA() (*FrameData, error) {
 		times.Close()
 		finished <- e
 	}()
-	frames, readErr := readPAMFrames(pipe, frameMemoryBudget)
+	frames, readErr := readPAMFrames(pipe, budget)
 	if readErr != nil {
 		cmd.Process.Kill()
 	}

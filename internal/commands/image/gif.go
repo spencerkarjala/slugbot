@@ -17,15 +17,19 @@ func (c *GifCommand) Usage() string {
 }
 
 func (c *GifCommand) Validate() error {
+	return validateVisualCommand(&c.Command, "gif", c.Usage())
+}
+
+func validateVisualCommand(c *commands.Command, name, usage string) error {
 	if c.Session == nil || c.Message == nil || c.Message.Message == nil {
 		return errors.New("invalid session or message")
 	}
 	args := strings.Fields(c.Message.Content)
-	if len(args) < 2 || args[0] != ".sim" || args[1] != "gif" || len(args) > 3 {
-		return errors.New(c.Usage())
+	if len(args) < 2 || args[0] != ".sim" || args[1] != name || len(args) > 3 {
+		return errors.New(usage)
 	}
-	if len(args) == 3 && args[2] != "-h" && args[2] != "--help" && args[2] != "--usage" {
-		return errors.New(c.Usage())
+	if len(args) == 3 && args[2] != "-h" && args[2] != "-help" && args[2] != "--help" && args[2] != "--usage" {
+		return errors.New(usage)
 	}
 	return nil
 }

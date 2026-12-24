@@ -129,11 +129,13 @@ func (v *VideoFile) GetData() (*FrameData, error) {
 	return data, nil
 }
 
+const stillFrameDuration = 50 * time.Millisecond
+
 // ConvertToGIF uses the same animated WebP presentation as Discord GIFs.
 func (v *VideoFile) ConvertToGIF() error {
 	return v.withRGBAFrames(func(data *FrameData) error {
 		if v.Kind == KindImage && len(data.Durations) == 1 {
-			data.Durations[0] = 50 * time.Millisecond
+			data.Durations[0] = stillFrameDuration
 		}
 		v.Kind = KindGif
 		return v.Encode(*data)
@@ -158,6 +160,11 @@ func (v *VideoFile) encodeFrames(data FrameData, readFrame frameReader) error {
 		v.Output = filepath.Join(v.WorkDir, "processed.webp")
 		return encodeWebP(v.Output, data.Durations, data.Loops, readFrame)
 	}
+	return encodeMP4(v.Output, data, readFrame, []string{"-i", v.Path, "-map", "0:v:0", "-map", "1:a?"})
+}
+
+func encodeMP4(output string, data FrameData, readFrame frameReader, streamArgs []string) error {
+	n := len(data.Durations)
 	var total time.Duration
 	for _, duration := range data.Durations {
 		total += duration
@@ -172,12 +179,13 @@ func (v *VideoFile) encodeFrames(data FrameData, readFrame frameReader) error {
 	if w%2 != 0 || h%2 != 0 {
 		pix = "yuv444p"
 	}
-	args = append(args, "-i", v.Path, "-map", "0:v:0", "-map", "1:a?", "-c:a", "aac",
+	args = append(args, streamArgs...)
+	args = append(args, "-c:a", "aac",
 		"-c:v", "libx264", "-pix_fmt", pix, "-bf", "0", "-movflags", "+faststart", "-t", fmt.Sprintf("%.6f", total.Seconds()))
 	// The final frame has no following timestamp to delimit its encoded packet.
 	last := max(1, data.Durations[n-1].Round(time.Microsecond).Microseconds())
 	args = append(args, "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
-		"-bsf:v", fmt.Sprintf("setts=duration=if(eq(N\\,%d)\\,%d\\,DURATION)", n-1, last), v.Output)
+		"-bsf:v", fmt.Sprintf("setts=duration=if(eq(N\\,%d)\\,%d\\,DURATION)", n-1, last), output)
 	cmd := exec.Command("ffmpeg", args...)
 	var log bytes.Buffer
 	cmd.Stderr = &log

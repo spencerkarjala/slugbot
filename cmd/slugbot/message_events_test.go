@@ -40,7 +40,7 @@ func TestCommandListReply(t *testing.T) {
 		msg := &discordgo.Message{ID: "1", ChannelID: "2", Author: &discordgo.User{ID: "3"}, Content: input}
 		reply.Content = ""
 		require.NoError(t, dispatchCommand(commands.Command{Session: session, Message: &discordgo.MessageCreate{Message: msg}}))
-		require.True(t, strings.HasPrefix(reply.Content, "```\n.sim arc\n.sim barrel\n.sim crop\n"))
+		require.True(t, strings.HasPrefix(reply.Content, "```\n.sim arc\n.sim barrel\n.sim concat\n.sim crop\n"))
 		require.True(t, strings.HasSuffix(reply.Content, "\nsaudio code block\ntoml code block\n```"))
 		lines := strings.Split(reply.Content, "\n")
 		require.Len(t, lines, len(commandHandlers)+2)

@@ -18,6 +18,20 @@ static int addRGBA(WebPAnimEncoder *enc, const WebPConfig *config, const uint8_t
 	WebPPictureFree(&pic);
 	return ok;
 }
+
+static WebPMuxError pushRGBA(WebPMux *mux, const uint8_t *pixels, int width,
+                             int height, int duration, float quality) {
+	uint8_t *bytes = NULL;
+	size_t size = WebPEncodeRGBA(pixels, width, height, width * 4, quality, &bytes);
+	if (!size) return WEBP_MUX_BAD_DATA;
+	WebPMuxFrameInfo frame = {
+		.bitstream = {bytes, size}, .duration = duration,
+		.id = WEBP_CHUNK_ANMF, .blend_method = WEBP_MUX_NO_BLEND
+	};
+	WebPMuxError err = WebPMuxPushFrame(mux, &frame, 1);
+	WebPFree(bytes);
+	return err;
+}
 */
 import "C"
 
@@ -29,13 +43,63 @@ import (
 	"unsafe"
 )
 
+const webPQuality = 80
+
+// Round absolute timestamps so fractional frame delays do not accumulate drift.
+func webPFrameTiming(i int, elapsed, duration time.Duration) (start, delay int64, err error) {
+	start = elapsed.Round(time.Millisecond).Milliseconds()
+	delay = (elapsed + duration).Round(time.Millisecond).Milliseconds() - start
+	if duration < 0 || delay > maxWebPFrameMS {
+		return 0, 0, fmt.Errorf("WebP frame %d duration is out of range: %v", i, duration)
+	}
+	return start, delay, nil
+}
+
+// WebPAnimEncoder merges identical frames. Concat needs one frame per input
+// frame, including at the join, so mux each full canvas independently.
+func encodeWebPSequence(output string, durations []time.Duration, readFrame frameReader) error {
+	mux := C.WebPMuxNew()
+	if mux == nil {
+		return fmt.Errorf("could not create WebP muxer")
+	}
+	defer C.WebPMuxDelete(mux)
+	var params C.WebPMuxAnimParams // transparent background, loop forever
+	if C.WebPMuxSetAnimationParams(mux, &params) != C.WEBP_MUX_OK {
+		return fmt.Errorf("could not set WebP animation parameters")
+	}
+	var elapsed time.Duration
+	for i, duration := range durations {
+		width, height, pixels, err := readFrame(i)
+		if err != nil {
+			return err
+		}
+		if width > C.WEBP_MAX_DIMENSION || height > C.WEBP_MAX_DIMENSION {
+			return fmt.Errorf("frame %d exceeds WebP canvas limits: %dx%d", i, width, height)
+		}
+		_, delay, err := webPFrameTiming(i, elapsed, duration)
+		if err != nil {
+			return err
+		}
+		if status := C.pushRGBA(mux, (*C.uint8_t)(&pixels[0]), C.int(width), C.int(height), C.int(delay), webPQuality); status != C.WEBP_MUX_OK {
+			return fmt.Errorf("encode WebP frame %d: mux error %d", i, status)
+		}
+		elapsed += duration
+	}
+	var result C.WebPData
+	defer C.WebPDataClear(&result)
+	if status := C.WebPMuxAssemble(mux, &result); status != C.WEBP_MUX_OK {
+		return fmt.Errorf("assemble WebP frames: mux error %d", status)
+	}
+	return os.WriteFile(output, unsafe.Slice((*byte)(unsafe.Pointer(result.bytes)), int(result.size)), 0600)
+}
+
 func encodeWebP(output string, durations []time.Duration, loops int, readFrame frameReader) error {
 	var config C.WebPConfig
 	var options C.WebPAnimEncoderOptions
 	if C.WebPConfigInit(&config) == 0 || C.WebPAnimEncoderOptionsInit(&options) == 0 {
 		return fmt.Errorf("incompatible libwebp encoder version")
 	}
-	config.quality = 80
+	config.quality = webPQuality
 	options.anim_params.loop_count = C.int(loops)
 
 	var enc *C.WebPAnimEncoder
@@ -55,13 +119,11 @@ func encodeWebP(output string, durations []time.Duration, loops int, readFrame f
 			}
 			defer C.WebPAnimEncoderDelete(enc)
 		}
-		// Round absolute timestamps so fractional frame delays do not accumulate drift.
-		start := elapsed.Round(time.Millisecond).Milliseconds()
-		elapsed += duration
-		delay := elapsed.Round(time.Millisecond).Milliseconds() - start
-		if duration < 0 || delay > maxWebPFrameMS {
-			return fmt.Errorf("WebP frame %d duration is out of range: %v", i, duration)
+		start, _, err := webPFrameTiming(i, elapsed, duration)
+		if err != nil {
+			return err
 		}
+		elapsed += duration
 		if C.addRGBA(enc, &config, (*C.uint8_t)(&pixels[0]), C.int(width), C.int(height), C.int(start)) == 0 {
 			return fmt.Errorf("encode WebP frame %d: %s", i, C.GoString(C.WebPAnimEncoderGetError(enc)))
 		}

@@ -112,11 +112,17 @@ func runImageCommandReply(t *testing.T, command, filename, outputName string, in
 
 func runImageMessage(t *testing.T, msg *discordgo.Message, url, outputName string, input []byte) ([]byte, string) {
 	t.Helper()
+	return runVisualInputs(t, msg, outputName, map[string][]byte{url: input})
+}
+
+func runVisualInputs(t *testing.T, msg *discordgo.Message, outputName string, inputs map[string][]byte) ([]byte, string) {
+	t.Helper()
 	require.True(t, isCommand(msg.Content))
 	oldClient := http.DefaultClient
 	defer func() { http.DefaultClient = oldClient }()
 	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		require.Equal(t, url, req.URL.String())
+		input, ok := inputs[req.URL.String()]
+		require.True(t, ok, "unexpected input %s", req.URL)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(input))}, nil
 	})}
 	session, err := discordgo.New("Bot test")
