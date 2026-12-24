@@ -10,8 +10,8 @@ For a long video, use `.sim snip` first to reduce the number of frames to edit.
 
 ## GIF conversion
 
-Reply to a video or image with `.sgif`, attach one to the command, or run
-`.sgif` by itself to use the most recent visual media in the last 50 messages.
+Reply to a video or image with `.sim gif`, attach one to the command, or run
+`.sim gif` by itself to use the most recent visual media in the last 50 messages.
 The result is an animated WebP, the same format Slugbot uses for GIF edits.
 Videos loop silently with their original timing. A still image becomes a
 single 50 ms frame. Reply to the result with `.sim frametime 125` to set

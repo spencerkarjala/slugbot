@@ -14,7 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSGif(t *testing.T) {
+func TestSimGif(t *testing.T) {
+	require.False(t, isCommand(".sgif"))
 	for _, tool := range []string{"ffmpeg", "ffprobe"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s required", tool)
@@ -29,7 +30,7 @@ func TestSGif(t *testing.T) {
 		require.NoError(t, err)
 		const url = "https://example.test/clip.mp4?ex=abc&hm=a%2Bb+c"
 		msg := &discordgo.Message{
-			ID: "3", ChannelID: "2", Author: &discordgo.User{ID: "4"}, Content: ".sgif",
+			ID: "3", ChannelID: "2", Author: &discordgo.User{ID: "4"}, Content: ".sim gif",
 			MessageReference: &discordgo.MessageReference{MessageID: "1"},
 			ReferencedMessage: &discordgo.Message{ID: "1", Author: &discordgo.User{Bot: true},
 				Attachments: []*discordgo.MessageAttachment{{URL: url}}},
@@ -48,7 +49,7 @@ func TestSGif(t *testing.T) {
 			}
 			var input bytes.Buffer
 			require.NoError(t, png.Encode(&input, src))
-			out := runImageCommand(t, ".sgif", "still.png", "processed.webp", input.Bytes())
+			out := runImageCommand(t, ".sim gif", "still.png", "processed.webp", input.Bytes())
 			checkWebP(t, out, 9, 5, 0, []float64{0.05})
 			// The next command must see an animation even with just one frame.
 			retimed := runImageCommand(t, ".sim frametime 125", "processed.webp", "processed.webp", out)

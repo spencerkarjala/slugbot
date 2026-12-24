@@ -42,6 +42,7 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	"slide":        func() commands.CommandHandler { return &image.SlideCommand{} },
 	"spin":         func() commands.CommandHandler { return &image.SpinCommand{} },
 	"frametime":    func() commands.CommandHandler { return &image.FrametimeCommand{} },
+	"gif":          func() commands.CommandHandler { return &image.GifCommand{} },
 	"download":     func() commands.CommandHandler { return &video.DownloadCommand{} },
 	"snip":         func() commands.CommandHandler { return &video.SnipCommand{} },
 	".saudio":      func() commands.CommandHandler { return &audio.StableAudioCommand{} },
@@ -49,7 +50,6 @@ var commandHandlers = map[string]func() commands.CommandHandler{
 	"```saudio":    func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
 	"```toml":      func() commands.CommandHandler { return &audio.StableAudioWithConfigCommand{} },
 	".slimit":      func() commands.CommandHandler { return &audio.LimitCommand{} },
-	".sgif":        func() commands.CommandHandler { return &image.GifCommand{} },
 	".simagine":    func() commands.CommandHandler { return &image.FluxImagineCommand{} },
 	".sedit":       func() commands.CommandHandler { return &image.FluxEditCommand{} },
 	".simagine2":   func() commands.CommandHandler { return &image.FluxImagineCommand{Model: image.FluxKlein} },
@@ -287,7 +287,7 @@ func dispatchCommand(ctx commands.Command) error {
 	command.SetContext(ctx)
 
 	switch prefix {
-	case ".sim", ".sdebug", ".smacro", ".slimit", ".sgif":
+	case ".sim", ".sdebug", ".smacro", ".slimit":
 		if err := command.Apply(); err != nil {
 			command.HandleError(err)
 		}
