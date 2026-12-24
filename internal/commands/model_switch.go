@@ -80,5 +80,18 @@ func (c *Command) confirmModelSwitch(timeout time.Duration, addHandler func(any)
 	if answer != switchYes {
 		return errSwitchCanceled
 	}
+	c.confirmedPrompts = append(c.confirmedPrompts, prompt.ID)
 	return nil
+}
+
+func (c *Command) deleteConfirmedPrompts() {
+	for _, id := range c.confirmedPrompts {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		err := c.Session.ChannelMessageDelete(c.Message.ChannelID, id, discordgo.WithContext(ctx))
+		cancel()
+		if err != nil && !isUnknownMessage(err) {
+			slog.Warn("could not delete model switch prompt: ", err)
+		}
+	}
+	c.confirmedPrompts = nil
 }

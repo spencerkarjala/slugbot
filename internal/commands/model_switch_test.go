@@ -43,6 +43,9 @@ func TestModelSwitchDecision(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := switchCommand(t)
+			c.Edited = true
+			progress, err := c.StartProgress("generating")
+			require.NoError(t, err)
 			var handler func(*discordgo.Session, *discordgo.MessageReactionAdd)
 			add := func(h any) func() {
 				handler = h.(func(*discordgo.Session, *discordgo.MessageReactionAdd))
@@ -85,7 +88,7 @@ func TestModelSwitchDecision(t *testing.T) {
 				timeout = 500 * time.Millisecond
 			}
 			start := time.Now()
-			err := c.confirmModelSwitch(timeout, add)
+			err = c.confirmModelSwitch(timeout, add)
 			if tc.answer == "" {
 				require.GreaterOrEqual(t, time.Since(start), timeout)
 			}
@@ -96,12 +99,45 @@ func TestModelSwitchDecision(t *testing.T) {
 				c.HandleError(fmt.Errorf("wrapped: %w", err))
 			}
 			require.Nil(t, handler)
-			require.Equal(t, []string{
+			want := []string{
 				"POST messages", "PUT messages/prompt/reactions/✅/@me", "PUT messages/prompt/reactions/❌/@me",
 				"DELETE messages/prompt/reactions/" + tc.removed + "/@me",
-			}, calls)
+			}
+			require.Equal(t, want, calls, "keep the decision visible during generation")
+			require.NoError(t, progress.Stop())
+			require.NoError(t, progress.Stop())
+			if tc.answer == "✅" {
+				want = append(want, "DELETE messages/prompt")
+			}
+			require.Equal(t, want, calls)
 		})
 	}
+}
+
+func TestConfirmedPromptLivesUntilBatchFinishes(t *testing.T) {
+	c := switchCommand(t)
+	var deleted []string
+	c.Session.Client.Transport = switchTransport(func(r *http.Request) (*http.Response, error) {
+		switch r.Method {
+		case "GET":
+			return switchResponse(`{"id":"source","channel_id":"channel"}`), nil
+		case "POST":
+			var msg discordgo.MessageSend
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&msg))
+			return switchResponse(fmt.Sprintf(`{"id":%q}`, msg.Content)), nil
+		case "DELETE":
+			deleted = append(deleted, strings.Split(r.URL.Path, "/channels/channel/messages/")[1])
+		}
+		return switchResponse("{}"), nil
+	})
+	progress, err := c.StartProgress("progress")
+	require.NoError(t, err)
+	c.confirmedPrompts = append(c.confirmedPrompts, "prompt")
+	require.NoError(t, c.Reply("first"))
+	require.NoError(t, c.Reply("second"))
+	require.Empty(t, deleted)
+	require.NoError(t, progress.Stop())
+	require.ElementsMatch(t, []string{"progress", "prompt"}, deleted)
 }
 
 func TestCanceledEditRestoresCaptionAndSkipsConfirmation(t *testing.T) {

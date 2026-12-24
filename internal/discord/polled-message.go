@@ -18,6 +18,8 @@ type FilePollMessage struct {
 	polling    sync.WaitGroup
 	stopOnce   sync.Once
 	FilePath   string
+	// OnStop runs once even when an edited command has no progress message.
+	OnStop func()
 }
 
 // NewFilePollMessage constructs the object.  interval is your polling interval.
@@ -72,11 +74,14 @@ func (fpm *FilePollMessage) Update(text string) error {
 
 // Stop halts polling and deletes the Discord message. Safe to call multiple times.
 func (fpm *FilePollMessage) Stop() error {
-	if fpm.Message == nil {
-		return nil
-	}
 	var err error
 	fpm.stopOnce.Do(func() {
+		if fpm.OnStop != nil {
+			defer fpm.OnStop()
+		}
+		if fpm.Message == nil {
+			return
+		}
 		close(fpm.done)
 		fpm.polling.Wait()
 		// A cancelled request never reaches the worker that normally removes this file.

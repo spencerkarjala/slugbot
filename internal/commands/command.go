@@ -16,11 +16,12 @@ import (
 )
 
 type Command struct {
-	Session   *discordgo.Session
-	Message   *discordgo.MessageCreate
-	Edited    bool
-	replies   []*discordgo.Message
-	lastReply *discordgo.Message
+	Session          *discordgo.Session
+	Message          *discordgo.MessageCreate
+	Edited           bool
+	replies          []*discordgo.Message
+	lastReply        *discordgo.Message
+	confirmedPrompts []string
 }
 
 func (c *Command) SetContext(ctx Command) {
@@ -29,7 +30,7 @@ func (c *Command) SetContext(ctx Command) {
 
 func (c *Command) StartProgress(text string) (*discord.FilePollMessage, error) {
 	if c.Edited {
-		return &discord.FilePollMessage{}, nil
+		return &discord.FilePollMessage{OnStop: c.deleteConfirmedPrompts}, nil
 	}
 	progress, err := discord.NewFilePollMessage(discord.ConcreteSession{Session: c.Session}, c.Message.ChannelID, c.Message.ID, time.Second)
 	if err != nil {
@@ -38,6 +39,7 @@ func (c *Command) StartProgress(text string) (*discord.FilePollMessage, error) {
 	if err := progress.Start(text); err != nil {
 		return nil, err
 	}
+	progress.OnStop = c.deleteConfirmedPrompts
 	return progress, nil
 }
 
