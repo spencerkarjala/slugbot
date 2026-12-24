@@ -26,9 +26,9 @@ func TestStableAudio3WorkerHelper(t *testing.T) {
 		if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
 			os.Exit(2)
 		}
-		response := audioWorkerResponse{OK: true}
+		response := modelexec.WorkerResponse{OK: true}
 		if request.Output == "fail.flac" {
-			response = audioWorkerResponse{OK: false, Error: "synthetic failure"}
+			response = modelexec.WorkerResponse{OK: false, Error: "synthetic failure"}
 		}
 		fmt.Fprint(os.Stdout, stableAudio3WorkerResponsePrefix)
 		if err := encoder.Encode(response); err != nil {
@@ -105,24 +105,29 @@ func TestStableAudio3WorkerReusesProcessAndRestartsForVariant(t *testing.T) {
 
 	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3MediumBase, "base.flac")))
 	require.Equal(t, 2, starts, "changing checkpoints should restart the worker")
-	require.Equal(t, StableAudio3MediumBase, worker.model)
+	require.Equal(t, StableAudio3MediumBase, worker.CurrentModel())
 	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3MediumBase, "base-again.flac")))
 	require.Equal(t, 2, starts, "base requests should also reuse their worker")
 
 	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "tuned-again.flac")))
 	require.Equal(t, 3, starts, "switching back must release the base worker")
-	require.Equal(t, StableAudio3Medium, worker.model)
+	require.Equal(t, StableAudio3Medium, worker.CurrentModel())
 }
 
 func TestStableAudio3WorkerDropsFailedProcess(t *testing.T) {
 	starts := 0
-	worker := newStableAudio3Worker(helperWorkerFactory(&starts))
+	var proc *exec.Cmd
+	worker := newStableAudio3Worker(func(dir string) *exec.Cmd {
+		proc = helperWorkerFactory(&starts)(dir)
+		return proc
+	})
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 
 	err := worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "fail.flac"))
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), "synthetic failure"))
-	require.Nil(t, worker.cmd)
+	require.NotNil(t, proc.ProcessState)
+	require.Empty(t, worker.CurrentModel())
 
 	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "recovered.flac")))
 	require.Equal(t, 2, starts, "the request after a failure should get a fresh process")
@@ -149,7 +154,7 @@ func TestStableAudioOpenWorkerHelper(t *testing.T) {
 func TestStableAudioOpenReusesWorkerAndSharesResidency(t *testing.T) {
 	original := persistentStableAudioOpenWorker
 	var openProcesses []*exec.Cmd
-	openWorker := newAudioWorker[string](original.name, original.responsePrefix, func(projectDir string) *exec.Cmd {
+	openWorker := newStableAudioOpenWorker(func(projectDir string) *exec.Cmd {
 		require.Equal(t, stableAudioOpenProjectDir, projectDir)
 		cmd := exec.Command(os.Args[0], "-test.run=^TestStableAudioOpenWorkerHelper$")
 		cmd.Env = append(os.Environ(), "SLUGBOT_SAO_WORKER_HELPER=1", "GORACE=atexit_sleep_ms=0")
@@ -163,9 +168,11 @@ func TestStableAudioOpenReusesWorkerAndSharesResidency(t *testing.T) {
 	})
 
 	starts := 0
+	var audio3Process *exec.Cmd
 	audio3Worker := newStableAudio3Worker(func(dir string) *exec.Cmd {
 		require.NotNil(t, openProcesses[0].ProcessState, "Open 1.0 must exit before Stable Audio 3 starts")
-		return helperWorkerFactory(&starts)(dir)
+		audio3Process = helperWorkerFactory(&starts)(dir)
+		return audio3Process
 	})
 	t.Cleanup(func() { require.NoError(t, audio3Worker.Close()) })
 
@@ -173,7 +180,6 @@ func TestStableAudioOpenReusesWorkerAndSharesResidency(t *testing.T) {
 	require.NoError(t, runStableAudioOpen([]string{"--prompt", "second prompt"}, false))
 	require.Len(t, openProcesses, 1)
 	require.NoError(t, audio3Worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "medium.flac")))
-	audio3Process := audio3Worker.cmd
 	require.NoError(t, runStableAudioOpen([]string{"--prompt", "switch back"}, false))
 	require.NotNil(t, audio3Process.ProcessState, "Stable Audio 3 must exit before Open 1.0 starts")
 	require.Len(t, openProcesses, 2)

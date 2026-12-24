@@ -1,6 +1,10 @@
 package audio
 
-import "os/exec"
+import (
+	"os/exec"
+
+	modelexec "slugbot/internal/exec"
+)
 
 const stableAudio3WorkerResponsePrefix = "__SLUGBOT_SA3_RESPONSE__"
 
@@ -25,19 +29,19 @@ type stableAudio3WorkerRequest struct {
 }
 
 type stableAudio3Worker struct {
-	*audioWorker[StableAudio3Variant]
+	*modelexec.PythonWorker[StableAudio3Variant]
 }
 
 func newStableAudio3Worker(factory func(projectDir string) *exec.Cmd) *stableAudio3Worker {
 	return &stableAudio3Worker{
-		audioWorker: newAudioWorker[StableAudio3Variant]("Stable Audio 3", stableAudio3WorkerResponsePrefix, factory),
+		PythonWorker: modelexec.NewPythonWorker[StableAudio3Variant]("Stable Audio 3", stableAudio3WorkerResponsePrefix, factory),
 	}
 }
 
-var persistentStableAudio3Worker = newStableAudio3Worker(audioWorkerCommand)
+var persistentStableAudio3Worker = newStableAudio3Worker(modelexec.PythonWorkerCommand)
 
 func (w *stableAudio3Worker) run(projectDir string, opts stableAudio3RunOptions) error {
-	return w.runModel(projectDir, opts.Variant, stableAudio3WorkerRequestFromOptions(opts))
+	return w.RunModel(projectDir, opts.Variant, stableAudio3WorkerRequestFromOptions(opts))
 }
 
 func stableAudio3WorkerRequestFromOptions(opts stableAudio3RunOptions) stableAudio3WorkerRequest {

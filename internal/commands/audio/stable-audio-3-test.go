@@ -250,7 +250,7 @@ func runShuffleRoundtrip(projectDir, inputPath, outFile, progressFile string, p 
 		args = append(args, "--progress_file", progressFile)
 	}
 
-	tail := &tailWriter{max: stableAudio3TailBytes}
+	tail := &modelexec.OutputTail{}
 	sink := io.MultiWriter(os.Stdout, tail)
 	cmd := exec.Command("uv", args...)
 	cmd.Stdout = sink
@@ -312,7 +312,7 @@ func runMixRoundtrip(projectDir, inputA, inputB, outFile, progressFile string, p
 		args = append(args, "--progress_file", progressFile)
 	}
 
-	tail := &tailWriter{max: stableAudio3TailBytes}
+	tail := &modelexec.OutputTail{}
 	sink := io.MultiWriter(os.Stdout, tail)
 	cmd := exec.Command("uv", args...)
 	cmd.Stdout = sink
@@ -438,7 +438,7 @@ func runTransform(projectDir, inputPath, outFile, progressFile string, p *transf
 		args = append(args, "--progress_file", progressFile)
 	}
 
-	tail := &tailWriter{max: stableAudio3TailBytes}
+	tail := &modelexec.OutputTail{}
 	sink := io.MultiWriter(os.Stdout, tail)
 	cmd := exec.Command("uv", args...)
 	cmd.Stdout = sink

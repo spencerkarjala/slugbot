@@ -545,7 +545,7 @@ func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions) err
 	// output (traceback, "Saved audio to...", VRAM lines) instead of a bare
 	// "exit status 1". Passing the same writer value for both Stdout and Stderr
 	// makes os/exec serialize the two streams onto it, avoiding a write race.
-	tail := &tailWriter{max: stableAudio3TailBytes}
+	tail := &modelexec.OutputTail{}
 	sink := io.MultiWriter(os.Stdout, tail)
 	command.Stdout = sink
 	command.Stderr = sink
@@ -562,29 +562,6 @@ func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions) err
 	}
 	return nil
 }
-
-// stableAudio3TailBytes bounds how much of the subprocess's trailing output we
-// retain for error reporting. ~6 KB comfortably holds a Python traceback plus
-// the surrounding context without buffering the whole (progress-spammy) run.
-const stableAudio3TailBytes = 6000
-
-// tailWriter is an io.Writer that keeps only the last `max` bytes written. The
-// useful part of a crashing run — the exception at the bottom of a traceback —
-// is always at the end, so retaining the tail is what we want.
-type tailWriter struct {
-	max int
-	buf []byte
-}
-
-func (w *tailWriter) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	if len(w.buf) > w.max {
-		w.buf = w.buf[len(w.buf)-w.max:]
-	}
-	return len(p), nil
-}
-
-func (w *tailWriter) String() string { return string(w.buf) }
 
 func makeStableAudio3Filename(params *StableAudio3Params, timestamp int64) string {
 	combined := ""

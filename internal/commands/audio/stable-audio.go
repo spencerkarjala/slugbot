@@ -40,9 +40,11 @@ var filenameUnsafeRegex = regexp.MustCompile(`[:?]`)
 
 const stableAudioOpenProjectDir = "./pyproject/stable-audio"
 
-var persistentStableAudioOpenWorker = newAudioWorker[string](
-	"Stable Audio Open 1.0", "__SLUGBOT_SAO_RESPONSE__", audioWorkerCommand,
-)
+func newStableAudioOpenWorker(factory func(string) *exec.Cmd) *modelexec.PythonWorker[string] {
+	return modelexec.NewPythonWorker[string]("Stable Audio Open 1.0", "__SLUGBOT_SAO_RESPONSE__", factory)
+}
+
+var persistentStableAudioOpenWorker = newStableAudioOpenWorker(modelexec.PythonWorkerCommand)
 
 // SetContext captures Discord context and extracts the prompt text.
 func (c *StableAudioCommand) SetContext(ctx commands.Command) {
@@ -278,7 +280,7 @@ func (cmd *StableAudioCommand) Apply() error {
 
 func runStableAudioOpen(args []string, small bool) error {
 	if !small {
-		return persistentStableAudioOpenWorker.runModel(stableAudioOpenProjectDir, "1.0", args)
+		return persistentStableAudioOpenWorker.RunModel(stableAudioOpenProjectDir, "1.0", args)
 	}
 
 	slog.Info("Using small model")

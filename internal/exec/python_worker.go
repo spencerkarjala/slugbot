@@ -1,4 +1,4 @@
-package audio
+package exec
 
 import (
 	"bufio"
@@ -11,50 +11,53 @@ import (
 	"strings"
 	"sync"
 
-	modelexec "slugbot/internal/exec"
 	"slugbot/internal/io/slog"
 )
 
-func audioWorkerCommand(projectDir string) *exec.Cmd {
+func PythonWorkerCommand(projectDir string) *exec.Cmd {
 	// Own the Python process directly so a forced shutdown releases its model.
 	cmd := exec.Command("./.venv/bin/python", "generate.py", "--worker")
 	cmd.Dir = projectDir
 	return cmd
 }
 
-type audioWorkerResponse struct {
+type WorkerResponse struct {
 	OK    bool   `json:"ok"`
 	Error string `json:"error"`
 }
 
-type synchronizedTailWriter struct {
+// OutputTail keeps the last 6 KB of subprocess output for failure diagnostics.
+type OutputTail struct {
 	mu   sync.Mutex
-	tail tailWriter
+	tail []byte
 }
 
-func newSynchronizedTailWriter(max int) *synchronizedTailWriter {
-	return &synchronizedTailWriter{tail: tailWriter{max: max}}
-}
-
-func (w *synchronizedTailWriter) Write(p []byte) (int, error) {
+func (w *OutputTail) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.tail.Write(p)
+	const limit = 6000 // enough for the last few lines of a Python traceback
+	w.tail = append(w.tail, p...)
+	if len(w.tail) > limit {
+		w.tail = w.tail[len(w.tail)-limit:]
+	}
+	return len(p), nil
 }
 
-func (w *synchronizedTailWriter) Reset() {
+func (w *OutputTail) Reset() {
 	w.mu.Lock()
-	w.tail.buf = nil
+	w.tail = nil
 	w.mu.Unlock()
 }
 
-func (w *synchronizedTailWriter) String() string {
+func (w *OutputTail) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.tail.String()
+	return string(w.tail)
 }
 
-type audioWorker[Model ~string] struct {
+// PythonWorker runs a resident generate.py subprocess. It exchanges one JSON
+// request and one prefixed response at a time and releases the process on errors.
+type PythonWorker[Model ~string] struct {
 	name           string
 	responsePrefix string
 	mu             sync.Mutex
@@ -63,19 +66,18 @@ type audioWorker[Model ~string] struct {
 	stdin          io.WriteCloser
 	stdout         *bufio.Reader
 	model          Model
-	tail           *synchronizedTailWriter
+	tail           OutputTail
 }
 
-func newAudioWorker[Model ~string](name, responsePrefix string, factory func(projectDir string) *exec.Cmd) *audioWorker[Model] {
-	return &audioWorker[Model]{
+func NewPythonWorker[Model ~string](name, responsePrefix string, factory func(projectDir string) *exec.Cmd) *PythonWorker[Model] {
+	return &PythonWorker[Model]{
 		name:           name,
 		responsePrefix: responsePrefix,
 		commandFactory: factory,
-		tail:           newSynchronizedTailWriter(stableAudio3TailBytes),
 	}
 }
 
-func (w *audioWorker[Model]) startLocked(projectDir string) error {
+func (w *PythonWorker[Model]) startLocked(projectDir string) error {
 	cmd := w.commandFactory(projectDir)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -87,7 +89,7 @@ func (w *audioWorker[Model]) startLocked(projectDir string) error {
 		return fmt.Errorf("create %s worker stdout: %w", w.name, err)
 	}
 	w.tail.Reset()
-	cmd.Stderr = io.MultiWriter(os.Stderr, w.tail)
+	cmd.Stderr = io.MultiWriter(os.Stderr, &w.tail)
 	if err := cmd.Start(); err != nil {
 		stdin.Close()
 		stdout.Close()
@@ -100,11 +102,11 @@ func (w *audioWorker[Model]) startLocked(projectDir string) error {
 	return nil
 }
 
-func (w *audioWorker[Model]) stopLocked() error {
+func (w *PythonWorker[Model]) stopLocked() error {
 	if w.cmd == nil {
 		return nil
 	}
-	err := modelexec.StopModelWorker(w.cmd, w.stdin)
+	err := StopModelWorker(w.cmd, w.stdin)
 	w.cmd = nil
 	w.stdin = nil
 	w.stdout = nil
@@ -115,13 +117,13 @@ func (w *audioWorker[Model]) stopLocked() error {
 	return nil
 }
 
-func (w *audioWorker[Model]) logTail() {
+func (w *PythonWorker[Model]) logTail() {
 	if captured := strings.TrimSpace(w.tail.String()); captured != "" {
 		slog.Error(fmt.Sprintf("%s worker output (tail):\n%s", w.name, captured))
 	}
 }
 
-func (w *audioWorker[Model]) failLocked(err error) error {
+func (w *PythonWorker[Model]) failLocked(err error) error {
 	w.logTail()
 	if stopErr := w.stopLocked(); stopErr != nil {
 		return errors.Join(err, stopErr)
@@ -129,11 +131,12 @@ func (w *audioWorker[Model]) failLocked(err error) error {
 	return err
 }
 
-func (w *audioWorker[Model]) runModel(projectDir string, model Model, request any) error {
-	return modelexec.Models.RunResident(w, func() error { return w.runRequest(projectDir, model, request) })
+// RunModel holds the shared model slot until the worker completes this request.
+func (w *PythonWorker[Model]) RunModel(projectDir string, model Model, request any) error {
+	return Models.RunResident(w, func() error { return w.runRequest(projectDir, model, request) })
 }
 
-func (w *audioWorker[Model]) runRequest(projectDir string, model Model, request any) error {
+func (w *PythonWorker[Model]) runRequest(projectDir string, model Model, request any) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -168,7 +171,7 @@ func (w *audioWorker[Model]) runRequest(projectDir string, model Model, request 
 			_, _ = io.WriteString(os.Stdout, line[:prefixIndex])
 		}
 
-		var response audioWorkerResponse
+		var response WorkerResponse
 		payload := strings.TrimSpace(line[prefixIndex+len(w.responsePrefix):])
 		if err := json.Unmarshal([]byte(payload), &response); err != nil {
 			return w.failLocked(fmt.Errorf("decode %s worker response: %w", w.name, err))
@@ -184,7 +187,14 @@ func (w *audioWorker[Model]) runRequest(projectDir string, model Model, request 
 	}
 }
 
-func (w *audioWorker[Model]) Close() error {
+// CurrentModel returns the resident model, or the empty string after a failure or shutdown.
+func (w *PythonWorker[Model]) CurrentModel() Model {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.model
+}
+
+func (w *PythonWorker[Model]) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.stopLocked()
