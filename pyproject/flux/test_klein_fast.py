@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+from threading import Event, get_ident
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -11,10 +12,45 @@ import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
 import generate_klein as worker
-from klein_fast import FastKlein, KleinRotary, encode_prompt, transformer_flux2
+from klein_fast import FastKlein, KleinRotary, completed_step_progress, encode_prompt, transformer_flux2
 
 
 class FastKleinTests(unittest.TestCase):
+    def test_progress_waits_for_cuda_off_the_inference_thread(self):
+        ready, waiting, closed = Event(), Event(), Event()
+        caller = get_ident()
+        calls = []
+
+        def synchronize():
+            calls.append(get_ident())
+            waiting.set()
+            ready.wait(timeout=5)
+
+        @contextlib.contextmanager
+        def original(total):
+            try:
+                yield SimpleNamespace(update=lambda: calls.append("update"))
+            finally:
+                closed.set()
+
+        pipe = SimpleNamespace(progress_bar=original)
+        try:
+            with patch.object(torch.cuda, "Event") as event:
+                event.return_value.synchronize.side_effect = synchronize
+                with completed_step_progress(pipe):
+                    with pipe.progress_bar(total=2) as bar:
+                        bar.update()
+                        bar.update()
+                self.assertIs(pipe.progress_bar, original)
+                self.assertEqual(event.return_value.record.call_count, 2)
+                self.assertTrue(waiting.wait(timeout=2))
+                self.assertNotEqual(calls[0], caller)
+                self.assertNotIn("update", calls)
+        finally:
+            ready.set()
+        self.assertTrue(closed.wait(timeout=2))
+        self.assertEqual(calls, [calls[0], "update", calls[0], "update"])
+
     def test_frame_transport_preserves_rgb_crop_and_size(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "frame.rgba"
@@ -30,7 +66,8 @@ class FastKleinTests(unittest.TestCase):
                 rgb = torch.frombuffer(bytearray(image.tobytes()), dtype=torch.uint8)
                 return SimpleNamespace(images=rgb.view(1, 16, 16, 3).permute(0, 3, 1, 2) / 255)
 
-            pipe = Mock(side_effect=echo_image, encode_prompt=Mock(), vae=SimpleNamespace(decode=Mock()))
+            pipe = Mock(side_effect=echo_image, encode_prompt=Mock(), progress_bar=Mock(),
+                        vae=SimpleNamespace(decode=Mock()))
             fast = Mock()
             fast.activate.return_value = contextlib.nullcontext()
             with patch.object(torch, "Generator"):

@@ -24,7 +24,7 @@ from transformers import Qwen3Config, Qwen3ForCausalLM
 from klein_prompt_weight import parse_prompt_weight, weight_clean_prediction
 from checkpoint_loader import iter_checkpoint, load_checkpoint
 from image_geometry import prepare_image
-from klein_fast import FastKlein
+from klein_fast import FastKlein, completed_step_progress
 
 MODEL_ID = "black-forest-labs/FLUX.2-klein-4B"
 MODEL_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
@@ -178,7 +178,8 @@ def generate_image(args, pipe, fast=None):
         pipe.vae.decode = checked_decode
         try:
             execution = fast.activate(width, height, edit=reference is not None) if fast else nullcontext()
-            with execution, weight_clean_prediction(pipe.scheduler, weight):
+            progress = completed_step_progress(pipe) if args.frame_size is not None else nullcontext()
+            with execution, progress, weight_clean_prediction(pipe.scheduler, weight):
                 conditioning = {"prompt_embeds": fast.embeddings(prompt)} if fast else {"prompt": prompt}
                 result = pipe(
                     **conditioning, image=reference,

@@ -1,10 +1,54 @@
 """Opt-in acceleration for generation and editing on the resident Klein worker."""
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from queue import SimpleQueue
 import sys
+from types import SimpleNamespace
 
 import torch
 from diffusers.models.transformers import transformer_flux2
+
+
+_display = ThreadPoolExecutor(max_workers=1, thread_name_prefix="klein-progress")
+
+
+@contextmanager
+def completed_step_progress(pipe):
+    """Display completed CUDA steps without synchronizing the inference thread."""
+    original = pipe.progress_bar
+    previous = pipe.__dict__.get("progress_bar")
+
+    @contextmanager
+    def progress_bar(total):
+        events = SimpleQueue()
+
+        def display():
+            with original(total=total) as bar:
+                while (event := events.get()) is not None:
+                    event.synchronize()
+                    bar.update()
+
+        def update():
+            # Record on the pipeline's current stream, after the scheduler step.
+            event = torch.cuda.Event(blocking=True)
+            event.record()
+            events.put(event)
+
+        _display.submit(display)
+        try:
+            yield SimpleNamespace(update=update)
+        finally:
+            events.put(None)
+
+    pipe.progress_bar = progress_bar
+    try:
+        yield
+    finally:
+        if previous is None:
+            del pipe.progress_bar
+        else:
+            pipe.progress_bar = previous
 
 
 class KleinRotary:
