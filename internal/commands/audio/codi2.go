@@ -138,7 +138,7 @@ func (cmd *Codi2Command) Apply() error {
 	command.Stderr = os.Stderr
 	command.Dir = codi2ProjectDir
 
-	if err := modelexec.Models.RunTransient(command.Run); err != nil {
+	if err := modelexec.Models.RunTransient(cmd.ConfirmModelSwitch, command.Run); err != nil {
 		err = fmt.Errorf("error during codi2 %s generation: %w", version, err)
 		if stopErr := fp.Stop(); stopErr != nil {
 			err = fmt.Errorf("%w; during handling, another error occurred: %w", err, stopErr)

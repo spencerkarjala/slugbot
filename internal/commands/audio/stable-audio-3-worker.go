@@ -40,8 +40,8 @@ func newStableAudio3Worker(factory func(projectDir string) *exec.Cmd) *stableAud
 
 var persistentStableAudio3Worker = newStableAudio3Worker(modelexec.PythonWorkerCommand)
 
-func (w *stableAudio3Worker) run(projectDir string, opts stableAudio3RunOptions) error {
-	return w.RunModel(projectDir, opts.Variant, stableAudio3WorkerRequestFromOptions(opts))
+func (w *stableAudio3Worker) run(projectDir string, opts stableAudio3RunOptions, confirm modelexec.ConfirmSwitch) error {
+	return w.RunModel(projectDir, opts.Variant, stableAudio3WorkerRequestFromOptions(opts), confirm)
 }
 
 func stableAudio3WorkerRequestFromOptions(opts stableAudio3RunOptions) stableAudio3WorkerRequest {

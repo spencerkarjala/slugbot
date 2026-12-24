@@ -286,7 +286,7 @@ func (c *FluxImagineCommand) Apply() error {
 
 	request := newFluxWorkerRequest(params, outFile, progressFile, "")
 	request.Fast = c.Fast
-	if err := persistentFluxWorker.run(request); err != nil {
+	if err := persistentFluxWorker.run(request, c.ConfirmModelSwitch); err != nil {
 		err = fmt.Errorf("error during image generation: %w", err)
 		slog.Error(err.Error())
 
@@ -385,14 +385,14 @@ func (c *FluxEditCommand) Apply() error {
 				lastUpdate = time.Now()
 			}
 		}
-		if err := persistentFluxWorker.editAnimation(input, params, progress); err != nil {
+		if err := persistentFluxWorker.editAnimation(input, params, progress, c.ConfirmModelSwitch); err != nil {
 			return fmt.Errorf("error editing frames: %w", err)
 		}
 		return c.ReplyFile(input.Output, strings.TrimSuffix(outFile, ".png")+filepath.Ext(input.Output))
 	}
 
 	request := newFluxWorkerRequest(params, outFile, fp.FilePath, input.Path)
-	if err := persistentFluxWorker.run(request); err != nil {
+	if err := persistentFluxWorker.run(request, c.ConfirmModelSwitch); err != nil {
 		err = fmt.Errorf("error during image editing: %w", err)
 		slog.Error(err.Error())
 

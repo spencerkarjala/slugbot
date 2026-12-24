@@ -132,8 +132,8 @@ func (w *PythonWorker[Model]) failLocked(err error) error {
 }
 
 // RunModel holds the shared model slot until the worker completes this request.
-func (w *PythonWorker[Model]) RunModel(projectDir string, model Model, request any) error {
-	return Models.RunResident(w, func() error { return w.runRequest(projectDir, model, request) })
+func (w *PythonWorker[Model]) RunModel(projectDir string, model Model, request any, confirm ConfirmSwitch) error {
+	return Models.RunResident(w, string(model), confirm, func() error { return w.runRequest(projectDir, model, request) })
 }
 
 func (w *PythonWorker[Model]) runRequest(projectDir string, model Model, request any) error {
@@ -185,6 +185,10 @@ func (w *PythonWorker[Model]) runRequest(projectDir string, model Model, request
 		w.model = model
 		return nil
 	}
+}
+
+func (w *PythonWorker[Model]) LoadedModel() string {
+	return string(w.CurrentModel())
 }
 
 // CurrentModel returns the resident model, or the empty string after a failure or shutdown.

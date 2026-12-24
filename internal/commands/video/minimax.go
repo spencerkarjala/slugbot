@@ -147,7 +147,7 @@ func (c *MiniMaxCommand) Apply() error {
 	req.ProgressFile = progress.FilePath
 	base := strings.Trim(unsafeVideoName.ReplaceAllString(req.Prompt, "-"), "-")
 	req.Output = fmt.Sprintf("svideo-%.100s-%d.mp4", base, time.Now().UnixNano())
-	if err := h3Worker.RunModel(h3Project, "fl2va", req); err != nil {
+	if err := h3Worker.RunModel(h3Project, "fl2va", req, c.ConfirmModelSwitch); err != nil {
 		return fmt.Errorf("video generation failed: %w", err)
 	}
 	dir, err := os.MkdirTemp("", "svideo-upload-*")

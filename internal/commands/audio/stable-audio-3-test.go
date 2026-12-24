@@ -235,7 +235,7 @@ func makeShuffleFilename(srcName string, p *shuffleParams, ts int64) string {
 	return fmt.Sprintf("saudio3test-%s-shuffle-c%d-%s-%d.flac", base, p.Clusters, siteTag, ts)
 }
 
-func runShuffleRoundtrip(projectDir, inputPath, outFile, progressFile string, p *shuffleParams) error {
+func (c *StableAudio3TestCommand) runShuffleRoundtrip(projectDir, inputPath, outFile, progressFile string, p *shuffleParams) error {
 	args := []string{
 		"run", "manipulate.py",
 		"--model", "medium",
@@ -256,7 +256,7 @@ func runShuffleRoundtrip(projectDir, inputPath, outFile, progressFile string, p 
 	cmd.Stdout = sink
 	cmd.Stderr = sink
 	cmd.Dir = projectDir
-	if err := modelexec.Models.RunTransient(cmd.Run); err != nil {
+	if err := modelexec.Models.RunTransient(c.ConfirmModelSwitch, cmd.Run); err != nil {
 		if captured := strings.TrimSpace(tail.String()); captured != "" {
 			slog.Error(fmt.Sprintf("saudio3test subprocess output (tail):\n%s", captured))
 		} else {
@@ -298,7 +298,7 @@ func makeMixFilename(srcAName string, p *mixParams, ts int64) string {
 	return fmt.Sprintf("saudio3test-%s-mix-gA%g-gB%g-%d.flac", base, p.GainA, p.GainB, ts)
 }
 
-func runMixRoundtrip(projectDir, inputA, inputB, outFile, progressFile string, p *mixParams) error {
+func (c *StableAudio3TestCommand) runMixRoundtrip(projectDir, inputA, inputB, outFile, progressFile string, p *mixParams) error {
 	args := []string{
 		"run", "mix.py",
 		"--model", "medium",
@@ -318,7 +318,7 @@ func runMixRoundtrip(projectDir, inputA, inputB, outFile, progressFile string, p
 	cmd.Stdout = sink
 	cmd.Stderr = sink
 	cmd.Dir = projectDir
-	if err := modelexec.Models.RunTransient(cmd.Run); err != nil {
+	if err := modelexec.Models.RunTransient(c.ConfirmModelSwitch, cmd.Run); err != nil {
 		if captured := strings.TrimSpace(tail.String()); captured != "" {
 			slog.Error(fmt.Sprintf("saudio3test mix subprocess output (tail):\n%s", captured))
 		} else {
@@ -367,7 +367,7 @@ func (cmd *StableAudio3TestCommand) applyMix(rest []string) error {
 	timestamp := time.Now().Unix()
 	outFile := makeMixFilename(srcAName, params, timestamp)
 
-	if err := runMixRoundtrip(stableAudio3TestProjectDir, pathA, pathB, outFile, fp.FilePath, params); err != nil {
+	if err := cmd.runMixRoundtrip(stableAudio3TestProjectDir, pathA, pathB, outFile, fp.FilePath, params); err != nil {
 		err = fmt.Errorf("error during saudio3test mix: %w", err)
 		slog.Error(err.Error())
 		return err
@@ -417,7 +417,7 @@ func makeTransformFilename(srcName string, p *transformParams, ts int64) string 
 		base, prompt, p.Envelope, p.Amount, p.Strength, renormTag, ts)
 }
 
-func runTransform(projectDir, inputPath, outFile, progressFile string, p *transformParams) error {
+func (c *StableAudio3TestCommand) runTransform(projectDir, inputPath, outFile, progressFile string, p *transformParams) error {
 	args := []string{
 		"run", "transform.py",
 		"--model", "medium",
@@ -444,7 +444,7 @@ func runTransform(projectDir, inputPath, outFile, progressFile string, p *transf
 	cmd.Stdout = sink
 	cmd.Stderr = sink
 	cmd.Dir = projectDir
-	if err := modelexec.Models.RunTransient(cmd.Run); err != nil {
+	if err := modelexec.Models.RunTransient(c.ConfirmModelSwitch, cmd.Run); err != nil {
 		if captured := strings.TrimSpace(tail.String()); captured != "" {
 			slog.Error(fmt.Sprintf("saudio3test transform subprocess output (tail):\n%s", captured))
 		} else {
@@ -491,7 +491,7 @@ func (cmd *StableAudio3TestCommand) applyTransform(rest []string) error {
 	timestamp := time.Now().Unix()
 	outFile := makeTransformFilename(srcName, params, timestamp)
 
-	if err := runTransform(stableAudio3TestProjectDir, inputPath, outFile, fp.FilePath, params); err != nil {
+	if err := cmd.runTransform(stableAudio3TestProjectDir, inputPath, outFile, fp.FilePath, params); err != nil {
 		err = fmt.Errorf("error during saudio3test transform: %w", err)
 		slog.Error(err.Error())
 		return err
@@ -559,7 +559,7 @@ func (cmd *StableAudio3TestCommand) applyShuffle(rest []string) error {
 	timestamp := time.Now().Unix()
 	outFile := makeShuffleFilename(srcName, params, timestamp)
 
-	if err := runShuffleRoundtrip(stableAudio3TestProjectDir, inputPath, outFile, fp.FilePath, params); err != nil {
+	if err := cmd.runShuffleRoundtrip(stableAudio3TestProjectDir, inputPath, outFile, fp.FilePath, params); err != nil {
 		err = fmt.Errorf("error during saudio3test shuffle: %w", err)
 		slog.Error(err.Error())
 		return err

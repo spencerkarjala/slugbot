@@ -1,3 +1,15 @@
+## Switching models
+
+When a queued command would unload the current image, audio, or video model,
+Slugbot asks for confirmation in a separate reply. Only the person who sent
+the command can decide. React with ✅ within 10 seconds to switch, or ❌ to
+cancel immediately. The queue waits for the decision. A timeout cancels
+that request and keeps the current model loaded.
+
+For example, if Klein is loaded and you accidentally send `.simagine`,
+react with ❌ and edit the command to `.simagine2`. Requests that reuse
+the loaded model or start with no model loaded run without confirmation.
+
 ## Experimental Klein text-to-image
 
 `.sedit2hack --seed 42 a blue kettle` takes the same text and flags as

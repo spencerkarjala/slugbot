@@ -437,9 +437,6 @@ func (c *StableAudio3ModCommand) applyRandom(p *stableAudio3ModParams) error {
 	if err := os.MkdirAll(outDir, 0755); err != nil {
 		return err
 	}
-	if err := c.sendBatchConfig(runs); err != nil {
-		return err
-	}
 	fp, err := c.StartProgress(fmt.Sprintf("Generating %d clips...", p.Generations))
 	if err != nil {
 		return err
@@ -452,8 +449,14 @@ func (c *StableAudio3ModCommand) applyRandom(p *stableAudio3ModParams) error {
 		if err := fp.Update(fmt.Sprintf("Generating clip %d/%d (seed %d)...", i+1, p.Generations, opts.Seed)); err != nil {
 			return err
 		}
-		if err := runStableAudio3Generate(projectDir, opts); err != nil {
+		if err := runStableAudio3Generate(projectDir, opts, c.ConfirmModelSwitch); err != nil {
 			return fmt.Errorf("generation %d/%d failed: %w", i+1, p.Generations, err)
+		}
+		// An unconfirmed batch should leave no config reply behind.
+		if i == 0 {
+			if err := c.sendBatchConfig(runs); err != nil {
+				return err
+			}
 		}
 		path := filepath.Join(outDir, name)
 		if stat, err := os.Stat(path); err != nil {

@@ -503,10 +503,10 @@ type stableAudio3RunOptions struct {
 	InpaintEnd       float64
 }
 
-func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions) error {
+func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions, confirm modelexec.ConfirmSwitch) error {
 	isMedium := opts.Variant == StableAudio3Medium || opts.Variant == StableAudio3MediumBase
 	if isMedium {
-		return persistentStableAudio3Worker.run(projectDir, opts)
+		return persistentStableAudio3Worker.run(projectDir, opts, confirm)
 	}
 
 	cmdArgs := []string{
@@ -550,7 +550,7 @@ func runStableAudio3Generate(projectDir string, opts stableAudio3RunOptions) err
 	command.Stdout = sink
 	command.Stderr = sink
 	command.Dir = projectDir
-	if err := modelexec.Models.RunTransient(command.Run); err != nil {
+	if err := modelexec.Models.RunTransient(confirm, command.Run); err != nil {
 		// Dump the captured tail to the logs only — the Discord reply stays a
 		// concise "exit status N" so we don't paste tracebacks into the channel.
 		if captured := strings.TrimSpace(tail.String()); captured != "" {
@@ -655,7 +655,7 @@ func (cmd *StableAudio3Command) Apply() error {
 	// runOne fires a single subprocess and translates failures into a user-facing reply.
 	runOne := func(opts stableAudio3RunOptions, label string) error {
 		slog.Info(fmt.Sprintf("Stable Audio 3 pass: %s → %s", label, opts.OutputFile))
-		if err := runStableAudio3Generate(projectDir, opts); err != nil {
+		if err := runStableAudio3Generate(projectDir, opts, cmd.ConfirmModelSwitch); err != nil {
 			err = fmt.Errorf("error during Stable Audio 3 %s: %w", label, err)
 			slog.Error(err.Error())
 			if stopErr := fp.Stop(); stopErr != nil {

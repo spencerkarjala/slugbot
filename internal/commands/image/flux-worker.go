@@ -129,18 +129,27 @@ func (w *fluxWorker) failLocked(err error) error {
 	return errors.Join(err, w.stopLocked())
 }
 
-func (w *fluxWorker) run(request fluxWorkerRequest) error {
-	return modelexec.Models.RunResident(w, func() error { return w.runRequest(request) })
+func (w *fluxWorker) LoadedModel() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cmd == nil {
+		return ""
+	}
+	return fmt.Sprint(w.model)
 }
 
-func (w *fluxWorker) editAnimation(file *media.VideoFile, params *FluxParams, progress func(int, int)) error {
+func (w *fluxWorker) run(request fluxWorkerRequest, confirm modelexec.ConfirmSwitch) error {
+	return modelexec.Models.RunResident(w, fmt.Sprint(request.Model), confirm, func() error { return w.runRequest(request) })
+}
+
+func (w *fluxWorker) editAnimation(file *media.VideoFile, params *FluxParams, progress func(int, int), confirm modelexec.ConfirmSwitch) error {
 	seed := params.Seed
 	if seed < 0 {
 		seed = int64(rand.Int32())
 	}
 	// Keep one model resident across the clip. Each request completes before
 	// the next frame is staged, so the GPU only sees ordinary still edits.
-	return modelexec.Models.RunResident(w, func() error {
+	return modelexec.Models.RunResident(w, fmt.Sprint(params.Model), confirm, func() error {
 		return file.EditRGBFrames(func(input, output string, frame, total int) error {
 			progress(frame, total)
 			request := newFluxWorkerRequest(params, output, "", input)

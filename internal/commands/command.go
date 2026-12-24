@@ -19,7 +19,7 @@ type Command struct {
 	Session   *discordgo.Session
 	Message   *discordgo.MessageCreate
 	Edited    bool
-	replyIDs  []string
+	replies   []*discordgo.Message
 	lastReply *discordgo.Message
 }
 
@@ -59,16 +59,16 @@ func (c *Command) PrepareEdit() error {
 	for i := len(messages) - 1; i >= 0; i-- {
 		m := messages[i]
 		if m.Author != nil && m.Author.ID == self.ID && m.Type == discordgo.MessageTypeReply &&
-			m.MessageReference != nil && m.MessageReference.MessageID == c.Message.ID {
-			c.replyIDs = append(c.replyIDs, m.ID)
+			m.MessageReference != nil && m.MessageReference.MessageID == c.Message.ID && m.Content != switchPrompt {
+			c.replies = append(c.replies, m)
 		}
 	}
-	for len(c.replyIDs) > 0 {
-		id := c.replyIDs[0]
+	for len(c.replies) > 0 {
+		id := c.replies[0].ID
 		// A text-only edit leaves the previous generation's attachments visible.
 		_, err := c.Session.ChannelMessageEdit(c.Message.ChannelID, id, "Editing...")
 		if isUnknownMessage(err) {
-			c.replyIDs = c.replyIDs[1:]
+			c.replies = c.replies[1:]
 			continue
 		}
 		if err != nil {
@@ -110,14 +110,14 @@ func (c *Command) send(content, name string, reader io.ReadSeeker, keepAttachmen
 	if reader != nil {
 		files = []*discordgo.File{{Name: name, ContentType: mime.TypeByExtension(filepath.Ext(name)), Reader: reader}}
 	}
-	for len(c.replyIDs) > 0 || c.lastReply != nil {
+	for len(c.replies) > 0 || c.lastReply != nil {
 		// Reuse matching replies in order. Extra batch files share the last reply.
-		appendToLast := len(c.replyIDs) == 0
+		appendToLast := len(c.replies) == 0
 		var id string
 		if appendToLast {
 			id = c.lastReply.ID
 		} else {
-			id = c.replyIDs[0]
+			id = c.replies[0].ID
 		}
 		edit := discordgo.NewMessageEdit(c.Message.ChannelID, id)
 		if !appendToLast || content != "" {
@@ -139,7 +139,7 @@ func (c *Command) send(content, name string, reader io.ReadSeeker, keepAttachmen
 			return err
 		}
 		if !appendToLast {
-			c.replyIDs = c.replyIDs[1:]
+			c.replies = c.replies[1:]
 		}
 		if err == nil {
 			c.lastReply = reply
@@ -165,6 +165,16 @@ func (c *Command) send(content, name string, reader io.ReadSeeker, keepAttachmen
 }
 
 func (c *Command) HandleError(err error) {
+	if errors.Is(err, errSwitchCanceled) {
+		// Undo PrepareEdit's temporary status without touching the old upload.
+		if len(c.replies) > 0 && c.lastReply == nil {
+			previous := c.replies[0]
+			if _, err := c.Session.ChannelMessageEdit(c.Message.ChannelID, previous.ID, previous.Content); err != nil && !isUnknownMessage(err) {
+				slog.Warn("could not restore reply after model switch cancellation: ", err)
+			}
+		}
+		return
+	}
 	// Keep the last successful generation available when a revision fails.
 	if sendErr := c.send("Error occurred while processing: "+err.Error(), "", nil, true); sendErr != nil {
 		slog.Error("could not deliver command error: ", sendErr, " (", err, ")")

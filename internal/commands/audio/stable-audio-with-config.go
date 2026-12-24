@@ -164,7 +164,7 @@ func (cmd *StableAudioWithConfigCommand) Apply() error {
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 
-	if err := modelexec.Models.RunTransient(command.Run); err != nil {
+	if err := modelexec.Models.RunTransient(cmd.ConfirmModelSwitch, command.Run); err != nil {
 		err = fmt.Errorf("error during audio generation: %w", err)
 		if stopErr := fp.Stop(); stopErr != nil {
 			err = fmt.Errorf("%w; during handling, another error occurred: %w", err, stopErr)

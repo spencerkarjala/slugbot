@@ -264,7 +264,7 @@ func (cmd *StableAudioCommand) Apply() error {
 	} else {
 		slog.Info("No input audio detected; proceeding with text only")
 	}
-	if err := runStableAudioOpen(args, params.IsSmall); err != nil {
+	if err := runStableAudioOpen(args, params.IsSmall, cmd.ConfirmModelSwitch); err != nil {
 		err = fmt.Errorf("error during audio generation: %w", err)
 		if stopErr := fp.Stop(); stopErr != nil {
 			err = fmt.Errorf("%w; during handling, another error occurred: %w", err, stopErr)
@@ -278,9 +278,9 @@ func (cmd *StableAudioCommand) Apply() error {
 	return cmd.ReplyFile(stableAudioOpenProjectDir+"/"+outFile, outFile)
 }
 
-func runStableAudioOpen(args []string, small bool) error {
+func runStableAudioOpen(args []string, small bool, confirm modelexec.ConfirmSwitch) error {
 	if !small {
-		return persistentStableAudioOpenWorker.RunModel(stableAudioOpenProjectDir, "1.0", args)
+		return persistentStableAudioOpenWorker.RunModel(stableAudioOpenProjectDir, "1.0", args, confirm)
 	}
 
 	slog.Info("Using small model")
@@ -289,5 +289,5 @@ func runStableAudioOpen(args []string, small bool) error {
 	command.Dir = stableAudioOpenProjectDir
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
-	return modelexec.Models.RunTransient(command.Run)
+	return modelexec.Models.RunTransient(confirm, command.Run)
 }

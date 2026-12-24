@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"os"
 	"sync"
 	"time"
 
@@ -78,6 +79,8 @@ func (fpm *FilePollMessage) Stop() error {
 	fpm.stopOnce.Do(func() {
 		close(fpm.done)
 		fpm.polling.Wait()
+		// A cancelled request never reaches the worker that normally removes this file.
+		_ = os.Remove(fpm.FilePath)
 		err = fpm.Message.Delete()
 	})
 	return err

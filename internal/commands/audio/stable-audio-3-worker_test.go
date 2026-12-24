@@ -14,6 +14,8 @@ import (
 	modelexec "slugbot/internal/exec"
 )
 
+func approveSwitch() error { return nil }
+
 func TestStableAudio3WorkerHelper(t *testing.T) {
 	if os.Getenv("SLUGBOT_SA3_WORKER_HELPER") != "1" {
 		return
@@ -99,17 +101,22 @@ func TestStableAudio3WorkerReusesProcessAndRestartsForVariant(t *testing.T) {
 	})
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 
-	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "one.flac")))
-	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "two.flac")))
+	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "one.flac"), approveSwitch))
+	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "two.flac"), approveSwitch))
 	require.Equal(t, 1, starts, "same model should reuse its worker process")
 
-	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3MediumBase, "base.flac")))
+	denied := fmt.Errorf("denied")
+	base := workerTestOptions(StableAudio3MediumBase, "base.flac")
+	require.ErrorIs(t, worker.run(t.TempDir(), base, func() error { return denied }), denied)
+	require.Equal(t, StableAudio3Medium, worker.CurrentModel())
+	require.Equal(t, 1, starts)
+	require.NoError(t, worker.run(t.TempDir(), base, approveSwitch))
 	require.Equal(t, 2, starts, "changing checkpoints should restart the worker")
 	require.Equal(t, StableAudio3MediumBase, worker.CurrentModel())
-	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3MediumBase, "base-again.flac")))
+	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3MediumBase, "base-again.flac"), approveSwitch))
 	require.Equal(t, 2, starts, "base requests should also reuse their worker")
 
-	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "tuned-again.flac")))
+	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "tuned-again.flac"), approveSwitch))
 	require.Equal(t, 3, starts, "switching back must release the base worker")
 	require.Equal(t, StableAudio3Medium, worker.CurrentModel())
 }
@@ -123,13 +130,13 @@ func TestStableAudio3WorkerDropsFailedProcess(t *testing.T) {
 	})
 	t.Cleanup(func() { require.NoError(t, worker.Close()) })
 
-	err := worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "fail.flac"))
+	err := worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "fail.flac"), approveSwitch)
 	require.Error(t, err)
 	require.True(t, strings.Contains(err.Error(), "synthetic failure"))
 	require.NotNil(t, proc.ProcessState)
 	require.Empty(t, worker.CurrentModel())
 
-	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "recovered.flac")))
+	require.NoError(t, worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "recovered.flac"), approveSwitch))
 	require.Equal(t, 2, starts, "the request after a failure should get a fresh process")
 }
 
@@ -176,14 +183,14 @@ func TestStableAudioOpenReusesWorkerAndSharesResidency(t *testing.T) {
 	})
 	t.Cleanup(func() { require.NoError(t, audio3Worker.Close()) })
 
-	require.NoError(t, runStableAudioOpen([]string{"--prompt", "first prompt"}, false))
-	require.NoError(t, runStableAudioOpen([]string{"--prompt", "second prompt"}, false))
+	require.NoError(t, runStableAudioOpen([]string{"--prompt", "first prompt"}, false, approveSwitch))
+	require.NoError(t, runStableAudioOpen([]string{"--prompt", "second prompt"}, false, approveSwitch))
 	require.Len(t, openProcesses, 1)
-	require.NoError(t, audio3Worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "medium.flac")))
-	require.NoError(t, runStableAudioOpen([]string{"--prompt", "switch back"}, false))
+	require.NoError(t, audio3Worker.run(t.TempDir(), workerTestOptions(StableAudio3Medium, "medium.flac"), approveSwitch))
+	require.NoError(t, runStableAudioOpen([]string{"--prompt", "switch back"}, false, approveSwitch))
 	require.NotNil(t, audio3Process.ProcessState, "Stable Audio 3 must exit before Open 1.0 starts")
 	require.Len(t, openProcesses, 2)
-	require.NoError(t, modelexec.Models.RunTransient(func() error {
+	require.NoError(t, modelexec.Models.RunTransient(approveSwitch, func() error {
 		require.NotNil(t, openProcesses[1].ProcessState, "Open 1.0 must exit before a one-shot job starts")
 		return nil
 	}))

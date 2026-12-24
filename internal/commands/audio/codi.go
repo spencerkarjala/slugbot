@@ -85,7 +85,7 @@ func (cmd *CodiCommand) Apply() error {
 
 	slog.Info("invoking codi: uv run manipulate.py --input_a ", pathA, " --input_b ", pathB, " --output ", outFile)
 
-	if err := modelexec.Models.RunTransient(command.Run); err != nil {
+	if err := modelexec.Models.RunTransient(cmd.ConfirmModelSwitch, command.Run); err != nil {
 		err = fmt.Errorf("error during codi generation: %w", err)
 		if stopErr := fp.Stop(); stopErr != nil {
 			err = fmt.Errorf("%w; during handling, another error occurred: %w", err, stopErr)

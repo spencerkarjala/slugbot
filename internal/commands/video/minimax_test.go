@@ -59,7 +59,7 @@ for line in sys.stdin:
 	require.NoError(t, os.WriteFile(filepath.Join(h3Project, "generate.py"), []byte(worker), 0644))
 	require.NoError(t, exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=24:duration=1",
 		"-c:v", "libx264", filepath.Join(h3Project, "fixture.mp4")).Run())
-	t.Cleanup(func() { require.NoError(t, modelexec.Models.RunTransient(func() error { return nil })) })
+	t.Cleanup(func() { require.NoError(t, h3Worker.Close()) })
 
 	session, err := discordgo.New("Bot test")
 	require.NoError(t, err)

@@ -109,6 +109,7 @@ func TestFilePollMessage_StartAndStopSuccess(t *testing.T) {
 	require.False(t, shmFile.IsDir())
 
 	require.NoError(t, fpm.Stop())
+	require.NoFileExists(t, fpm.FilePath)
 	require.Len(t, api.data.calls, 2)
 	require.Equal(t, []string{"ChannelMessageDelete", channelID, messageID}, api.data.calls[1])
 	require.Empty(t, fpm.Message.MessageID)

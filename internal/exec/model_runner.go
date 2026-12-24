@@ -11,6 +11,8 @@ import (
 
 // ModelWorker is a persistent subprocess that can release its model by exiting.
 type ModelWorker interface {
+	// LoadedModel returns an empty string if the process has stopped.
+	LoadedModel() string
 	Close() error
 }
 
@@ -23,13 +25,25 @@ type ModelRunner struct {
 	closed   bool
 }
 
+// ConfirmSwitch runs while the model slot is held. Any error leaves the
+// resident process untouched and prevents the new request from running.
+type ConfirmSwitch func() error
+
 // RunResident keeps the worker available for reuse after its request finishes.
-func (r *ModelRunner) RunResident(worker ModelWorker, run func() error) error {
+func (r *ModelRunner) RunResident(worker ModelWorker, model string, confirm ConfirmSwitch, run func() error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if r.closed {
 		return errors.New("model runner is shut down")
+	}
+	if r.resident != nil {
+		loaded := r.resident.LoadedModel()
+		if loaded != "" && (r.resident != worker || loaded != model) {
+			if err := confirm(); err != nil {
+				return err
+			}
+		}
 	}
 	if r.resident != worker {
 		if err := r.stopResident(); err != nil {
@@ -42,17 +56,8 @@ func (r *ModelRunner) RunResident(worker ModelWorker, run func() error) error {
 
 // RunTransient releases the resident worker and holds the slot until the
 // one-shot subprocess exits.
-func (r *ModelRunner) RunTransient(run func() error) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if r.closed {
-		return errors.New("model runner is shut down")
-	}
-	if err := r.stopResident(); err != nil {
-		return err
-	}
-	return run()
+func (r *ModelRunner) RunTransient(confirm ConfirmSwitch, run func() error) error {
+	return r.RunResident(nil, "", confirm, run)
 }
 
 func (r *ModelRunner) Shutdown() error {
