@@ -10,6 +10,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/bwmarrin/discordgo"
 
@@ -243,9 +244,20 @@ func runCommand(s *discordgo.Session, msg *discordgo.Message, edited bool) {
 	}
 }
 
+func normalizeCommand(content string) string {
+	rest, ok := strings.CutPrefix(strings.TrimLeftFunc(content, unicode.IsSpace), ".")
+	if !ok {
+		return content
+	}
+	if trimmed := strings.TrimLeftFunc(rest, unicode.IsSpace); len(trimmed) != len(rest) {
+		return "." + trimmed
+	}
+	return content
+}
+
 // .sim subcommands share the registry with standalone command prefixes.
 func isCommand(content string) bool {
-	parts := strings.Fields(content)
+	parts := strings.Fields(normalizeCommand(content))
 	if len(parts) == 0 {
 		return false
 	}
@@ -258,6 +270,7 @@ func isCommand(content string) bool {
 
 func dispatchCommand(ctx commands.Command) error {
 	message := ctx.Message
+	message.Content = normalizeCommand(message.Content)
 	parts := strings.Fields(message.Content)
 	prefix := parts[0]
 	if userStore != nil {

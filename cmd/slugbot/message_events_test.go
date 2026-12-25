@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"slugbot/internal/commands"
+	"slugbot/internal/commands/audio"
 	"slugbot/internal/commands/image"
 	"slugbot/internal/helpers"
 )
@@ -26,6 +27,68 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 func discordResponse(body string) *http.Response {
 	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
+}
+
+func TestCommandPrefixes(t *testing.T) {
+	prefixes := []string{".sim", ".saudiosm"}
+	for name := range commandHandlers {
+		if strings.HasPrefix(name, ".") {
+			prefixes = append(prefixes, name)
+		}
+	}
+	for name := range audio.StableAudio3Prefixes {
+		prefixes = append(prefixes, name)
+	}
+	const args = "  first.  second\n. sim --seed 42  "
+	for _, prefix := range prefixes {
+		for _, gap := range []string{"", " ", "  \t", "\u00a0"} {
+			input := "." + gap + prefix[1:] + args
+			require.True(t, isCommand(input), input)
+			require.Equal(t, prefix+args, normalizeCommand(input))
+		}
+	}
+	for _, input := range []string{"", ".", ".   ", ". unknown", ". .sim", "text. sim", ". crop"} {
+		require.False(t, isCommand(input), input)
+	}
+	block := "```toml\nprompt = \". sim\"\n```"
+	require.Equal(t, block, normalizeCommand(block))
+}
+
+func TestCommandPrefixOnCreateAndEdit(t *testing.T) {
+	s, err := discordgo.New("Bot test")
+	require.NoError(t, err)
+	s.State.User = &discordgo.User{ID: "bot"}
+	var replies []string
+	s.Client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return discordResponse("[]"), nil
+		}
+		var reply discordgo.MessageSend
+		if err := json.NewDecoder(r.Body).Decode(&reply); err != nil {
+			return nil, err
+		}
+		replies = append(replies, reply.Content)
+		return discordResponse(`{"id":"reply"}`), nil
+	})
+	events := &commandEvents{pending: make(map[string]func())}
+	msg := &discordgo.Message{
+		ID: "1", ChannelID: "2", Author: &discordgo.User{ID: "3"},
+		Timestamp: time.Now(), Attachments: []*discordgo.MessageAttachment{}, Content: ". saudio --help",
+	}
+	events.created(s, &discordgo.MessageCreate{Message: msg})
+	waitForCommands(t, events)
+	require.Equal(t, ". saudio --help", msg.Content)
+	for _, input := range []string{". simagine --help", ".  sa3fx --help", "  . sim frametime --help"} {
+		edit := *msg
+		edit.Content = input
+		events.updated(s, &discordgo.MessageUpdate{Message: &edit, BeforeUpdate: msg})
+		waitForCommands(t, events)
+		require.Equal(t, input, edit.Content)
+	}
+	require.Equal(t, []string{
+		"```\n" + usage + "\n```", commandHandlers[".simagine"]().Usage(),
+		"```\n" + audio.StableAudio3Help + "\n```", commandHandlers["frametime"]().Usage(),
+	}, replies)
 }
 
 func TestCommandListReply(t *testing.T) {
