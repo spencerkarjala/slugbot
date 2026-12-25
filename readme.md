@@ -128,6 +128,8 @@ queries inside `media.Find`. Use a zero history limit for optional inputs
 such as audio for a text prompt.
 
 Discord attachments, embeds, and media components share the same lookup.
+You can reply directly to a forwarded message. Slugbot reads the media
+Discord included in the forward, even if it cannot access the original channel.
 Bot uploads are eligible inputs. An explicit reply with no matching media
 stops the search. Commands that need two inputs can fill the second slot
 from history without counting the reply twice.

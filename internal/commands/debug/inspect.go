@@ -53,39 +53,49 @@ func formatMessage(m *discordgo.Message) string {
 	if m.Author != nil {
 		fmt.Fprintf(&sb, "Author:    %s (id=%s, bot=%t)\n", m.Author.Username, m.Author.ID, m.Author.Bot)
 	}
+	formatBody(&sb, m)
+	return sb.String()
+}
+
+func formatBody(sb *strings.Builder, m *discordgo.Message) {
 	if m.Content != "" {
 		snippet := m.Content
 		if len(snippet) > 200 {
 			snippet = snippet[:200] + "..."
 		}
-		fmt.Fprintf(&sb, "Content:   %q\n", snippet)
+		fmt.Fprintf(sb, "Content:   %q\n", snippet)
 	}
 
-	fmt.Fprintf(&sb, "\nAttachments (%d):\n", len(m.Attachments))
+	fmt.Fprintf(sb, "\nAttachments (%d):\n", len(m.Attachments))
 	for i, a := range m.Attachments {
-		fmt.Fprintf(&sb, "  [%d] filename=%s\n      content_type=%q size=%d\n      url=%s\n", i, a.Filename, a.ContentType, a.Size, a.URL)
+		fmt.Fprintf(sb, "  [%d] filename=%s\n      content_type=%q size=%d\n      url=%s\n", i, a.Filename, a.ContentType, a.Size, a.URL)
 	}
 
-	fmt.Fprintf(&sb, "\nEmbeds (%d):\n", len(m.Embeds))
+	fmt.Fprintf(sb, "\nEmbeds (%d):\n", len(m.Embeds))
 	for i, e := range m.Embeds {
-		fmt.Fprintf(&sb, "  [%d] type=%q url=%s\n", i, e.Type, e.URL)
+		fmt.Fprintf(sb, "  [%d] type=%q url=%s\n", i, e.Type, e.URL)
 		if e.Image != nil {
-			fmt.Fprintf(&sb, "      image: url=%s proxy=%s\n", e.Image.URL, e.Image.ProxyURL)
+			fmt.Fprintf(sb, "      image: url=%s proxy=%s\n", e.Image.URL, e.Image.ProxyURL)
 		}
 		if e.Video != nil {
-			fmt.Fprintf(&sb, "      video: url=%s\n", e.Video.URL)
+			fmt.Fprintf(sb, "      video: url=%s\n", e.Video.URL)
 		}
 		if e.Thumbnail != nil {
-			fmt.Fprintf(&sb, "      thumb: url=%s proxy=%s\n", e.Thumbnail.URL, e.Thumbnail.ProxyURL)
+			fmt.Fprintf(sb, "      thumb: url=%s proxy=%s\n", e.Thumbnail.URL, e.Thumbnail.ProxyURL)
 		}
 	}
 
-	fmt.Fprintf(&sb, "\nComponents (%d):\n", len(m.Components))
+	fmt.Fprintf(sb, "\nComponents (%d):\n", len(m.Components))
 	for i, c := range m.Components {
-		formatComponent(&sb, c, 1, i)
+		formatComponent(sb, c, 1, i)
 	}
 
-	return sb.String()
+	for i, snapshot := range m.MessageSnapshots {
+		if snapshot.Message != nil {
+			fmt.Fprintf(sb, "\nForwarded message [%d]\n", i)
+			formatBody(sb, snapshot.Message)
+		}
+	}
 }
 
 func formatComponent(sb *strings.Builder, c discordgo.MessageComponent, depth, idx int) {

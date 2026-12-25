@@ -10,13 +10,19 @@ import (
 )
 
 func walkMessage(msg *discordgo.Message) []Candidate {
+	return appendMessage(nil, msg)
+}
+
+func appendMessage(out []Candidate, msg *discordgo.Message) []Candidate {
 	if msg == nil {
-		return nil
+		return out
 	}
-	var embeds, out []Candidate
-	for i, embed := range msg.Embeds {
+	var embeds []Candidate
+	for _, embed := range msg.Embeds {
+		// Keep alternative representations grouped, even across snapshots.
+		group := len(out) + len(embeds) + 1
 		for _, candidate := range candidatesFromEmbed(embed) {
-			candidate.embedGroup = i + 1
+			candidate.embedGroup = group
 			embeds = append(embeds, candidate)
 		}
 	}
@@ -56,6 +62,10 @@ func walkMessage(msg *discordgo.Message) []Candidate {
 	out = append(out, embeds...)
 	for _, component := range msg.Components {
 		out = append(out, candidatesFromComponent(component)...)
+	}
+	// A forward carries its own copy. Never follow a reference into another channel.
+	for _, snapshot := range msg.MessageSnapshots {
+		out = appendMessage(out, snapshot.Message)
 	}
 	return out
 }

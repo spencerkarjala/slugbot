@@ -19,6 +19,9 @@ type inputMessage struct {
 	Attachments []*discordgo.MessageAttachment `json:"attachments"`
 	Embeds      []*discordgo.MessageEmbed      `json:"embeds"`
 	Components  []json.RawMessage              `json:"components"`
+	Snapshots   []struct {
+		Message *inputMessage `json:"message"`
+	} `json:"message_snapshots"`
 }
 
 func (m inputMessage) message() *discordgo.Message {
@@ -26,6 +29,11 @@ func (m inputMessage) message() *discordgo.Message {
 	for _, raw := range m.Components {
 		if component, err := discordgo.MessageComponentFromJSON(raw); err == nil {
 			msg.Components = append(msg.Components, component)
+		}
+	}
+	for _, snapshot := range m.Snapshots {
+		if snapshot.Message != nil {
+			msg.MessageSnapshots = append(msg.MessageSnapshots, discordgo.MessageSnapshot{Message: snapshot.Message.message()})
 		}
 	}
 	return msg
