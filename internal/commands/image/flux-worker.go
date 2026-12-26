@@ -1,19 +1,13 @@
 package image
 
 import (
-	"bufio"
 	"bytes"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"image"
-	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
-	"sync"
 	"time"
 
 	modelexec "slugbot/internal/exec"
@@ -72,21 +66,16 @@ func newFluxWorkerRequest(params *FluxParams, output, progress, initImage string
 	return request
 }
 
-type fluxWorkerResponse struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error"`
-}
-
 type fluxWorker struct {
-	mu             sync.Mutex
+	modelexec.Worker
 	commandFactory func(FluxModel) *exec.Cmd
-	model          FluxModel
-	cmd            *exec.Cmd
-	stdin          io.WriteCloser
-	stdout         *bufio.Reader
 }
 
-var persistentFluxWorker = &fluxWorker{commandFactory: func(model FluxModel) *exec.Cmd {
+func newFluxWorker(factory func(FluxModel) *exec.Cmd) *fluxWorker {
+	return &fluxWorker{Worker: modelexec.Worker{Name: "FLUX", ResponsePrefix: fluxWorkerResponsePrefix}, commandFactory: factory}
+}
+
+var persistentFluxWorker = newFluxWorker(func(model FluxModel) *exec.Cmd {
 	script := "generate_local.py"
 	if model == FluxKlein {
 		script = "generate_klein.py"
@@ -96,57 +85,21 @@ var persistentFluxWorker = &fluxWorker{commandFactory: func(model FluxModel) *ex
 	cmd := exec.Command("./.venv/bin/python", script, "--worker")
 	cmd.Dir = "./pyproject/flux"
 	return cmd
-}}
+})
 
-func (w *fluxWorker) startLocked(model FluxModel) error {
-	cmd := w.commandFactory(model)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("create FLUX worker stdin: %w", err)
+func (w *fluxWorker) batch(model FluxModel, confirm modelexec.ConfirmSwitch, job modelexec.ModelJob) error {
+	if model != FluxKlein && model != FluxSchnell {
+		return fmt.Errorf("unknown FLUX model: %d", model)
 	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		stdin.Close()
-		return fmt.Errorf("create FLUX worker stdout: %w", err)
+	name := "Schnell"
+	if model == FluxKlein {
+		name = "Klein"
 	}
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		stdin.Close()
-		stdout.Close()
-		return fmt.Errorf("start FLUX worker: %w", err)
-	}
-	w.cmd, w.stdin, w.stdout = cmd, stdin, bufio.NewReader(stdout)
-	w.model = model
-	return nil
-}
-
-func (w *fluxWorker) stopLocked() error {
-	if w.cmd == nil {
-		return nil
-	}
-	err := modelexec.StopModelWorker(w.cmd, w.stdin)
-	w.cmd, w.stdin, w.stdout = nil, nil, nil
-	if err != nil {
-		return fmt.Errorf("stop FLUX worker: %w", err)
-	}
-	return nil
-}
-
-func (w *fluxWorker) failLocked(err error) error {
-	return errors.Join(err, w.stopLocked())
-}
-
-func (w *fluxWorker) LoadedModel() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.cmd == nil {
-		return ""
-	}
-	return fmt.Sprint(w.model)
+	return w.Run(name, func() *exec.Cmd { return w.commandFactory(model) }, confirm, job)
 }
 
 func (w *fluxWorker) run(request fluxWorkerRequest, confirm modelexec.ConfirmSwitch) error {
-	return modelexec.Models.RunResident(w, fmt.Sprint(request.Model), confirm, func() error { return w.runRequest(request) })
+	return w.batch(request.Model, confirm, func(send func(any) error) error { return send(request) })
 }
 
 func (w *fluxWorker) editAnimation(file *media.VideoFile, params *FluxParams, progress func(int, int), confirm modelexec.ConfirmSwitch) error {
@@ -156,7 +109,7 @@ func (w *fluxWorker) editAnimation(file *media.VideoFile, params *FluxParams, pr
 	}
 	// Keep one model resident across the clip. Each request completes before
 	// the next frame is staged, so the GPU only sees ordinary still edits.
-	return modelexec.Models.RunResident(w, fmt.Sprint(params.Model), confirm, func() error {
+	return w.batch(params.Model, confirm, func(send func(any) error) error {
 		// Time inside the resident slot, excluding queue, confirmation and upload.
 		start := time.Now()
 		var workerTime time.Duration
@@ -167,7 +120,7 @@ func (w *fluxWorker) editAnimation(file *media.VideoFile, params *FluxParams, pr
 		}
 		run := func(req fluxWorkerRequest) error {
 			t := time.Now()
-			err := w.runRequest(req)
+			err := send(req)
 			workerTime += time.Since(t)
 			requests++
 			return err
@@ -251,58 +204,4 @@ func editFastFrames(file *media.VideoFile, params *FluxParams, seed int64, progr
 		result = &image.NRGBA{Pix: pixels, Stride: width * 4, Rect: image.Rect(0, 0, width, height)}
 		return result, nil
 	})
-}
-
-func (w *fluxWorker) runRequest(request fluxWorkerRequest) error {
-	if request.Model != FluxSchnell && request.Model != FluxKlein {
-		return fmt.Errorf("unknown FLUX model: %d", request.Model)
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	// Hold the same lock through generation, teardown, and startup. Wait for
-	// the old Python process to exit and release CUDA before starting another.
-	if w.cmd != nil && w.model != request.Model {
-		if err := w.stopLocked(); err != nil {
-			return fmt.Errorf("unload previous FLUX model: %w", err)
-		}
-	}
-	if w.cmd == nil {
-		if err := w.startLocked(request.Model); err != nil {
-			return err
-		}
-	}
-	if err := json.NewEncoder(w.stdin).Encode(request); err != nil {
-		return w.failLocked(fmt.Errorf("send FLUX worker request: %w", err))
-	}
-	for {
-		line, err := w.stdout.ReadString('\n')
-		if err != nil {
-			return w.failLocked(fmt.Errorf("read FLUX worker response: %w", err))
-		}
-		prefixIndex := strings.Index(line, fluxWorkerResponsePrefix)
-		if prefixIndex < 0 {
-			_, _ = io.WriteString(os.Stdout, line)
-			continue
-		}
-		if prefixIndex > 0 {
-			_, _ = io.WriteString(os.Stdout, line[:prefixIndex])
-		}
-		var response fluxWorkerResponse
-		if err := json.Unmarshal([]byte(strings.TrimSpace(line[prefixIndex+len(fluxWorkerResponsePrefix):])), &response); err != nil {
-			return w.failLocked(fmt.Errorf("decode FLUX worker response: %w", err))
-		}
-		if !response.OK {
-			if response.Error == "" {
-				response.Error = "generation failed"
-			}
-			return w.failLocked(fmt.Errorf("FLUX worker: %s", response.Error))
-		}
-		return nil
-	}
-}
-
-func (w *fluxWorker) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.stopLocked()
 }

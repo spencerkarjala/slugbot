@@ -5,12 +5,20 @@
 | `.simagine`, `.sedit` | FLUX.1 Schnell NF4 | Image-to-image with `--strength` |
 | `.simagine2`, `.sedit2` | FLUX.2 Klein 4B distilled | Reference-image editing |
 
-Slugbot keeps one generation model resident across FLUX, Stable Audio 3 Medium
-and Medium Base (`.saudio3`), and Stable Audio Open 1.0 (`.saudio`). Repeated
-requests for the same checkpoint reuse its Python process. On a model switch,
-Slugbot waits for the previous Python process to exit before starting the next
-one. One-shot model commands, including Stable Audio Small variants, also
-release the resident worker before starting.
+The Go bot owns a single model slot. The first Python process requests CUDA
+allocations from Go over its worker pipe and uploads the weights. After
+`SLUGBOT_WORKER_IDLE` (default `1m`), Go closes the pipe and waits for Python to
+exit. A new process uses CUDA IPC to map the same allocations. It rebuilds
+the pipeline and reads checkpoint headers, skipping the weight payloads.
+Standalone CLI invocations still own their allocations.
+
+The Go process and the workers must see the same CUDA device 0. The driver
+library is loaded on demand through cgo. Keep `pyproject/shared_weights.py`
+alongside the worker project directories. The client uses PyTorch's private
+non-owning storage constructor, so rerun the GPU tests after PyTorch upgrades.
+Python's allocator counters exclude the shared blocks. The Go idle log reports
+the retained weight size. On a confirmed switch, shutdown or worker error,
+Go waits for the importer to exit before freeing those blocks.
 
 Large image-model checkpoint files are read with Linux `O_DIRECT` through
 `checkpoint_loader.py`, bypassing the filesystem page cache. The loader also
@@ -19,10 +27,16 @@ falls back to cached reads. Config and tokenizer files use ordinary reads.
 Temporary CPU loading buffers are released after transfer; inactive image models
 are not retained in RAM. Switching models therefore reads weights from disk again.
 
-The workers launch their project's `.venv/bin/python` directly so that forced
-shutdown can terminate the process that owns the model. Run `uv sync` in each
-worker's Python project after dependency changes. Shutdown releases the current
-resident model.
+From the repository root, run the optional CUDA tests with the installed FLUX
+environment, Klein tokenizer and scheduler. The image tests use tiny weights.
+The optional audio checks load real local checkpoints without sampling.
+
+```bash
+SLUGBOT_CUDA_TEST=1 go test -count=1 ./internal/exec
+SLUGBOT_AUDIO_TEST=stable-audio go test -count=1 ./internal/exec -run TestAudioReconnect
+SLUGBOT_AUDIO_TEST=stable-audio-3-medium go test -count=1 ./internal/exec -run TestAudioReconnect
+SLUGBOT_AUDIO_TEST=stable-audio-3-medium-base go test -count=1 ./internal/exec -run TestAudioReconnect
+```
 
 ## Installation
 

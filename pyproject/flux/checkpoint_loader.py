@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 
 import safetensors.torch as st
+import torch
 
 
 class DirectReader:
@@ -54,8 +55,27 @@ class DirectReader:
             os.close(self.fd)
 
 
-def iter_checkpoint(path):
-    """Yield owned CPU tensors; only one tensor's read buffer exists at a time."""
+def managed():
+    return os.environ.get("SLUGBOT_WEIGHT_STORE") == "1"
+
+
+def _reserve_checkpoint(reader, entries, convert):
+    from shared_weights import reserve
+
+    types = {"BF16": torch.bfloat16, "I64": torch.int64, "U8": torch.uint8,
+             "F16": torch.float16, "F32": torch.float32, "F8_E4M3": torch.float8_e4m3fn}
+    specs = {}
+    for key, info in entries:
+        dtype = types[info["dtype"]]
+        if convert:
+            dtype = convert(key, dtype)
+        specs[key] = (info["shape"], dtype)
+    stat = os.fstat(reader.fd)
+    return reserve(str(reader.path.resolve()), specs, revision=(stat.st_size, stat.st_mtime_ns))
+
+
+def iter_checkpoint(path, *, convert=None):
+    """Stream into Go-owned storage or yield CPU tensors for standalone use."""
     with DirectReader(path) as reader:
         header_size = struct.unpack("<Q", reader.read_at(0, 8))[0]
         if header_size > 100_000_000:
@@ -64,6 +84,12 @@ def iter_checkpoint(path):
         data_start = 8 + header_size
         entries = [(key, value) for key, value in header.items() if key != "__metadata__"]
         entries.sort(key=lambda pair: pair[1]["data_offsets"][0])
+        views = None
+        if managed():
+            views, reuse = _reserve_checkpoint(reader, entries, convert)
+            if reuse:
+                yield from views.items()
+                return
         previous_end = 0
         for key, info in entries:
             start, end = info["data_offsets"]
@@ -78,11 +104,14 @@ def iter_checkpoint(path):
             payload = struct.pack("<Q", len(encoded)) + encoded + reader.read_at(data_start + start, end - start)
             tensor = st.load(payload)["tensor"]
             del payload
+            if views is not None:
+                views[key].copy_(tensor)
+                tensor = views[key]
             yield key, tensor
             del tensor
         if data_start + previous_end != reader.size:
             raise ValueError(f"Unexpected trailing checkpoint data: {Path(path).name}")
 
 
-def load_checkpoint(path):
-    return dict(iter_checkpoint(path))
+def load_checkpoint(path, *, convert=None):
+    return dict(iter_checkpoint(path, convert=convert))

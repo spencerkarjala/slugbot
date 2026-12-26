@@ -214,9 +214,15 @@ def load_model(small):
     print("Creating model from config...", flush=True)
     model = create_model_from_config(model_config)
 
-    print(f"Loading checkpoint from {ckpt_path}", flush=True)
-    copy_state_dict(model, load_ckpt_state_dict(str(ckpt_path)))
+    def load():
+        print(f"Loading checkpoint from {ckpt_path}", flush=True)
+        copy_state_dict(model, load_ckpt_state_dict(str(ckpt_path)))
 
+    if device.type == "cuda" and os.environ.get("SLUGBOT_WEIGHT_STORE") == "1":
+        from shared_weights import bind_audio
+        return bind_audio(model, load), model_config, device
+
+    load()
     dtype = torch.float16 if device.type == "cuda" else None
     model = model.to(device=device, dtype=dtype)
     model.eval()

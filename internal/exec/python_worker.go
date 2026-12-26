@@ -8,14 +8,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"slugbot/internal/io/slog"
 )
 
 func PythonWorkerCommand(projectDir string) *exec.Cmd {
-	// Own the Python process directly so a forced shutdown releases its model.
+	// Own the importer directly so shutdown can wait for it to exit.
 	cmd := exec.Command("./.venv/bin/python", "generate.py", "--worker")
 	cmd.Dir = projectDir
 	return cmd
@@ -55,151 +57,129 @@ func (w *OutputTail) String() string {
 	return string(w.tail)
 }
 
-// PythonWorker runs a resident generate.py subprocess. It exchanges one JSON
-// request and one prefixed response at a time and releases the process on errors.
+// Worker identifies a protocol. All live processes and weights belong to Models.
+type Worker struct{ Name, ResponsePrefix string }
+
 type PythonWorker[Model ~string] struct {
-	name           string
-	responsePrefix string
-	mu             sync.Mutex
-	commandFactory func(projectDir string) *exec.Cmd
-	cmd            *exec.Cmd
-	stdin          io.WriteCloser
-	stdout         *bufio.Reader
-	model          Model
-	tail           OutputTail
+	Worker
+	commandFactory func(string) *exec.Cmd
 }
 
-func NewPythonWorker[Model ~string](name, responsePrefix string, factory func(projectDir string) *exec.Cmd) *PythonWorker[Model] {
-	return &PythonWorker[Model]{
-		name:           name,
-		responsePrefix: responsePrefix,
-		commandFactory: factory,
+func NewPythonWorker[Model ~string](name, prefix string, factory func(string) *exec.Cmd) *PythonWorker[Model] {
+	return &PythonWorker[Model]{Worker: Worker{name, prefix}, commandFactory: factory}
+}
+
+func (w *PythonWorker[Model]) CurrentModel() Model { return Model(w.LoadedModel()) }
+
+func (w *PythonWorker[Model]) RunModel(dir string, model Model, request any, confirm ConfirmSwitch) error {
+	return w.Run(string(model), func() *exec.Cmd { return w.commandFactory(dir) }, confirm, func(send func(any) error) error { return send(request) })
+}
+
+type pythonProcess struct {
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	tail   OutputTail
+}
+
+func startPython(cmd *exec.Cmd) (*pythonProcess, error) {
+	// Only managed workers import the common Python CUDA client. Standalone
+	// scripts retain their native loaders and CLI behavior.
+	root, err := filepath.Abs(filepath.Join(cmd.Dir, ".."))
+	if err != nil {
+		return nil, err
 	}
-}
-
-func (w *PythonWorker[Model]) startLocked(projectDir string) error {
-	cmd := w.commandFactory(projectDir)
+	if extra := os.Getenv("PYTHONPATH"); extra != "" {
+		root += string(os.PathListSeparator) + extra
+	}
+	cmd.Env = append(cmd.Environ(), "SLUGBOT_WEIGHT_STORE=1", "PYTHONPATH="+root)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return fmt.Errorf("create %s worker stdin: %w", w.name, err)
+		return nil, err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		stdin.Close()
-		return fmt.Errorf("create %s worker stdout: %w", w.name, err)
+		return nil, err
 	}
-	w.tail.Reset()
-	cmd.Stderr = io.MultiWriter(os.Stderr, &w.tail)
+	p := &pythonProcess{cmd: cmd, stdin: stdin, stdout: bufio.NewReader(stdout)}
+	cmd.Stderr = io.MultiWriter(os.Stderr, &p.tail)
 	if err := cmd.Start(); err != nil {
 		stdin.Close()
 		stdout.Close()
-		return fmt.Errorf("start %s worker: %w", w.name, err)
+		return nil, err
 	}
-	w.cmd = cmd
-	w.stdin = stdin
-	w.stdout = bufio.NewReader(stdout)
-	w.model = ""
-	return nil
+	return p, nil
 }
 
-func (w *PythonWorker[Model]) stopLocked() error {
-	if w.cmd == nil {
+func (s *resident) stopProcess() error {
+	p := s.process
+	if p == nil {
 		return nil
 	}
-	err := StopModelWorker(w.cmd, w.stdin)
-	w.cmd = nil
-	w.stdin = nil
-	w.stdout = nil
-	w.model = ""
-	if err != nil {
-		return fmt.Errorf("stop %s worker: %w", w.name, err)
+	s.process = nil
+	_ = p.stdin.Close()
+	done := make(chan error, 1)
+	go func() { done <- p.cmd.Wait() }()
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		_ = p.cmd.Process.Kill()
+		return errors.Join(errors.New("worker did not exit after stdin closed"), <-done)
+	}
+}
+
+func (s *resident) exchange(request any) error {
+	p := s.process
+	p.tail.Reset()
+	if err := s.send(request); err != nil {
+		if tail := strings.TrimSpace(p.tail.String()); tail != "" {
+			slog.Error(fmt.Sprintf("%s worker output (tail):\n%s", s.worker.Name, tail))
+		}
+		return fmt.Errorf("%s worker: %w", s.worker.Name, err)
 	}
 	return nil
 }
 
-func (w *PythonWorker[Model]) logTail() {
-	if captured := strings.TrimSpace(w.tail.String()); captured != "" {
-		slog.Error(fmt.Sprintf("%s worker output (tail):\n%s", w.name, captured))
+func (s *resident) send(request any) error {
+	p := s.process
+	enc := json.NewEncoder(p.stdin)
+	if err := enc.Encode(request); err != nil {
+		return fmt.Errorf("send request: %w", err)
 	}
-}
-
-func (w *PythonWorker[Model]) failLocked(err error) error {
-	w.logTail()
-	if stopErr := w.stopLocked(); stopErr != nil {
-		return errors.Join(err, stopErr)
-	}
-	return err
-}
-
-// RunModel holds the shared model slot until the worker completes this request.
-func (w *PythonWorker[Model]) RunModel(projectDir string, model Model, request any, confirm ConfirmSwitch) error {
-	return Models.RunResident(w, string(model), confirm, func() error { return w.runRequest(projectDir, model, request) })
-}
-
-func (w *PythonWorker[Model]) runRequest(projectDir string, model Model, request any) error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	// Exit the old process before loading a different checkpoint.
-	if w.cmd != nil && w.model != "" && w.model != model {
-		if err := w.stopLocked(); err != nil {
-			return err
-		}
-	}
-	if w.cmd == nil {
-		if err := w.startLocked(projectDir); err != nil {
-			return err
-		}
-	}
-
-	w.tail.Reset()
-	if err := json.NewEncoder(w.stdin).Encode(request); err != nil {
-		return w.failLocked(fmt.Errorf("send %s worker request: %w", w.name, err))
-	}
-
 	for {
-		line, err := w.stdout.ReadString('\n')
+		line, err := p.stdout.ReadString('\n')
 		if err != nil {
-			return w.failLocked(fmt.Errorf("read %s worker response: %w", w.name, err))
+			return fmt.Errorf("read response: %w", err)
 		}
-		prefixIndex := strings.Index(line, w.responsePrefix)
-		if prefixIndex < 0 {
-			_, _ = io.WriteString(os.Stdout, line)
+		if payload, ok := strings.CutPrefix(line, weightPrefix); ok {
+			reply, err := s.weights.reserve([]byte(payload))
+			if err != nil {
+				return err
+			}
+			if err := enc.Encode(reply); err != nil {
+				return err
+			}
 			continue
 		}
-		if prefixIndex > 0 {
-			_, _ = io.WriteString(os.Stdout, line[:prefixIndex])
+		before, payload, found := strings.Cut(line, s.worker.ResponsePrefix)
+		_, _ = io.WriteString(os.Stdout, before)
+		if !found {
+			continue
 		}
-
 		var response WorkerResponse
-		payload := strings.TrimSpace(line[prefixIndex+len(w.responsePrefix):])
 		if err := json.Unmarshal([]byte(payload), &response); err != nil {
-			return w.failLocked(fmt.Errorf("decode %s worker response: %w", w.name, err))
+			return fmt.Errorf("decode response: %w", err)
 		}
 		if !response.OK {
 			if response.Error == "" {
 				response.Error = "generation failed"
 			}
-			return w.failLocked(fmt.Errorf("%s worker: %s", w.name, response.Error))
+			return errors.New(response.Error)
 		}
-		w.model = model
 		return nil
 	}
-}
-
-func (w *PythonWorker[Model]) LoadedModel() string {
-	return string(w.CurrentModel())
-}
-
-// CurrentModel returns the resident model, or the empty string after a failure or shutdown.
-func (w *PythonWorker[Model]) CurrentModel() Model {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.model
-}
-
-func (w *PythonWorker[Model]) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.stopLocked()
 }

@@ -46,7 +46,7 @@ from flux.sampling import denoise, get_noise, get_schedule, unpack
 from flux.util import configs
 
 from fp8_loader import load_fp8_model
-from checkpoint_loader import load_checkpoint
+from checkpoint_loader import load_checkpoint, managed
 from nf4_loader import attach_block_offload, load_nf4_flux
 from image_geometry import prepare_image
 
@@ -144,8 +144,8 @@ def _build_clip(weights_path: Path, dtype: torch.dtype):
     tok = CLIPTokenizer.from_pretrained("openai/clip-vit-large-patch14", max_length=77)
     config = CLIPTextConfig.from_pretrained("openai/clip-vit-large-patch14")
     model = CLIPTextModel(config)
-    state = load_checkpoint(weights_path)
-    missing, unexpected = model.load_state_dict(state, strict=False)
+    state = load_checkpoint(weights_path, convert=lambda key, source: dtype if source.is_floating_point else source)
+    missing, unexpected = model.load_state_dict(state, strict=False, assign=managed())
     if missing:
         print(f"  {weights_path.name}: {len(missing)} missing keys")
     if unexpected:
@@ -241,7 +241,7 @@ def load_vae(device: torch.device) -> AutoEncoder:
     config = configs["flux-schnell"]
     with torch.device("meta"):
         ae = AutoEncoder(config.ae_params)
-    state = load_checkpoint(FILES_DIR / "ae.safetensors")
+    state = load_checkpoint(FILES_DIR / "ae.safetensors", convert=lambda key, dtype: torch.bfloat16)
     ae.load_state_dict(state, strict=False, assign=True)
     return ae.to(device, dtype=torch.bfloat16).eval().requires_grad_(False)
 
@@ -273,15 +273,14 @@ class ResidentModels:
         )
         self.clip_model = self.clip_model.to(device)
         self.ae = load_vae(device)
-        # Load packed NF4 tensors on CPU first, then move the complete model,
-        # including bitsandbytes quantization state. Do not attach offload hooks.
+        # Keep packed weights and their quantization state in the same mapping.
         self.transformer = load_nf4_flux(
             str(FILES_DIR / "transformer/bnb_nf4/flux1-schnell-bnb_nf4.safetensors"),
             configs["flux-schnell"].params,
-            device=torch.device("cpu"),
+            device=device if managed() else torch.device("cpu"),
         ).to(device).eval().requires_grad_(False)
         _free()
-        print(f"Resident FLUX weights: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB", flush=True)
+        print(f"FLUX Python CUDA allocations: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB", flush=True)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -467,7 +466,7 @@ def serve_worker(parser: argparse.ArgumentParser) -> None:
                 # generate_image's locals have gone out of scope. Retain model
                 # tensors while releasing temporary allocations for other jobs.
                 _free()
-                print(f"FLUX idle allocation: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB", flush=True)
+                print(f"FLUX idle Python CUDA allocation: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB", flush=True)
             response = {"ok": True}
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)

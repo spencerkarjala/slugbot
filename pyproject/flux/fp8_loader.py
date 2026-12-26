@@ -108,8 +108,11 @@ def load_fp8_model(model_class, config, weights_path, device) -> nn.Module:
     target = torch.device(device)
 
     final_state: dict[str, torch.Tensor] = {}
-    for k, cpu_value in iter_checkpoint(weights_path):
-        v = cpu_value.to(target, non_blocking=False)
+    def storage_dtype(key, dtype):
+        return dtype if key in fp8_keys else torch.bfloat16
+
+    for k, value in iter_checkpoint(weights_path, convert=storage_dtype):
+        v = value.to(target, non_blocking=False)
         # A damaged FP8 checkpoint can contain NaNs that poison every prompt.
         # Check once at load time, before the worker retains these weights.
         if not torch.isfinite(v.float()).all().item():

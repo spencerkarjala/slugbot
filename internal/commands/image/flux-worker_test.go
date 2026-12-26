@@ -83,12 +83,12 @@ func TestFluxWorkerHelper(t *testing.T) {
 func newTestFluxWorker(t *testing.T) (*fluxWorker, *int) {
 	t.Helper()
 	starts := 0
-	w := &fluxWorker{commandFactory: func(FluxModel) *exec.Cmd {
+	w := newFluxWorker(func(FluxModel) *exec.Cmd {
 		starts++
 		cmd := exec.Command(os.Args[0], "-test.run=^TestFluxWorkerHelper$")
 		cmd.Env = append(os.Environ(), "SLUGBOT_FLUX_WORKER_HELPER=1")
 		return cmd
-	}}
+	})
 	t.Cleanup(func() { require.NoError(t, w.Close()) })
 	return w, &starts
 }
@@ -111,7 +111,7 @@ func TestFluxWorkerSharesProcessAcrossImagineAndEdit(t *testing.T) {
 	}
 	require.Equal(t, 1, *starts)
 	require.NoError(t, w.Close())
-	require.Nil(t, w.cmd)
+	require.Empty(t, w.LoadedModel())
 	require.NoError(t, w.Close(), "shutdown should be idempotent")
 }
 
@@ -291,7 +291,7 @@ func TestFluxWorkerRecoversOnNextRequest(t *testing.T) {
 			if failure == "fail" {
 				require.ErrorContains(t, err, "synthetic CUDA failure")
 			}
-			require.Nil(t, w.cmd)
+			require.Empty(t, w.LoadedModel())
 			require.NoError(t, w.run(fluxWorkerRequest{Prompt: "recovered", Output: filepath.Join(t.TempDir(), "request.json")}, approveSwitch))
 			require.Equal(t, 2, *starts)
 		})
@@ -331,13 +331,26 @@ func TestFluxWorkerSwitchesExclusivelyAndReusesCurrentModel(t *testing.T) {
 	require.Equal(t, []FluxModel{FluxSchnell, FluxKlein, FluxSchnell}, starts)
 }
 
+func trackFirstCommand(w *fluxWorker) func() *exec.Cmd {
+	var first *exec.Cmd
+	factory := w.commandFactory
+	w.commandFactory = func(m FluxModel) *exec.Cmd {
+		cmd := factory(m)
+		if first == nil {
+			first = cmd
+		}
+		return cmd
+	}
+	return func() *exec.Cmd { return first }
+}
+
 func TestCanceledSwitchKeepsKleinProcess(t *testing.T) {
 	w, starts := newTestFluxWorker(t)
+	first := trackFirstCommand(w)
 	canceled := fmt.Errorf("canceled")
 	deny := func() error { return canceled }
 	req := fluxWorkerRequest{Model: FluxKlein, Prompt: "original", Output: filepath.Join(t.TempDir(), "image.json")}
 	require.NoError(t, w.run(req, deny), "cold start must not prompt")
-	original := w.cmd
 
 	schnell := req
 	schnell.Model = FluxSchnell
@@ -349,16 +362,16 @@ func TestCanceledSwitchKeepsKleinProcess(t *testing.T) {
 		t.Fatal("one-shot job ran without permission")
 		return nil
 	}), canceled)
-	require.Same(t, original, w.cmd)
-	require.Nil(t, original.ProcessState)
+	require.Equal(t, 1, *starts)
+	require.Nil(t, first().ProcessState)
 	require.NoError(t, w.run(req, deny), "reusing Klein must not prompt")
 	require.Equal(t, 1, *starts)
 
 	require.NoError(t, w.run(schnell, func() error {
-		require.Nil(t, original.ProcessState, "confirm before unloading Klein")
+		require.Nil(t, first().ProcessState, "confirm before unloading Klein")
 		return nil
 	}))
-	require.NotNil(t, original.ProcessState)
+	require.NotNil(t, first().ProcessState)
 	require.Equal(t, 2, *starts)
 }
 
@@ -388,11 +401,11 @@ func TestFluxConcurrentModelsNeverOverlap(t *testing.T) {
 
 func TestFluxWorkerReleasesModelBeforeOneShotJob(t *testing.T) {
 	w, starts := newTestFluxWorker(t)
+	first := trackFirstCommand(w)
 	req := fluxWorkerRequest{Prompt: "image", Output: filepath.Join(t.TempDir(), "request.json")}
 	require.NoError(t, w.run(req, approveSwitch))
-	previous := w.cmd
 	require.NoError(t, modelexec.Models.RunTransient(approveSwitch, func() error {
-		require.NotNil(t, previous.ProcessState, "the FLUX process must be reaped before starting another model")
+		require.NotNil(t, first().ProcessState, "the FLUX process must be reaped before starting another model")
 		return nil
 	}))
 	require.NoError(t, w.run(req, approveSwitch))

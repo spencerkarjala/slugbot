@@ -22,7 +22,7 @@ from PIL import Image
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
 from klein_prompt_weight import parse_prompt_weight, weight_clean_prediction
-from checkpoint_loader import iter_checkpoint, load_checkpoint
+from checkpoint_loader import iter_checkpoint, load_checkpoint, managed
 from image_geometry import prepare_image
 from klein_fast import FastKlein, completed_step_progress
 from klein_frames import FrameKey
@@ -116,11 +116,19 @@ def load_pipeline(offload=False):
     state = {}
     for shard in sorted(set(index["weight_map"].values())):
         state.update(load_checkpoint(encoder_dir / shard))
-    # Supplying a state dict avoids Transformers' internal mmap checkpoint path.
-    text_encoder = Qwen3ForCausalLM.from_pretrained(
-        None, config=Qwen3Config.from_pretrained(str(encoder_dir), local_files_only=True),
-        state_dict=state, dtype=torch.bfloat16,
-    )
+    config = Qwen3Config.from_pretrained(str(encoder_dir), local_files_only=True)
+    if managed():
+        # Avoid a CPU round-trip through the Transformers checkpoint loader.
+        with init_empty_weights():
+            text_encoder = Qwen3ForCausalLM(config)
+        if config.tie_word_embeddings:
+            state.setdefault("lm_head.weight", state["model.embed_tokens.weight"])
+        text_encoder.load_state_dict(state, strict=True, assign=True)
+        text_encoder.tie_weights()
+    else:
+        text_encoder = Qwen3ForCausalLM.from_pretrained(
+            None, config=config, state_dict=state, dtype=torch.bfloat16,
+        )
     del state
     text_encoder.to(device).eval().requires_grad_(False)
     pipe = Flux2KleinPipeline.from_pretrained(
@@ -134,7 +142,7 @@ def load_pipeline(offload=False):
     pipe.vae.enable_slicing()
     pipe.vae.enable_tiling()
     gc.collect()
-    print(f"Klein loaded: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB allocated", flush=True)
+    print(f"Klein loaded: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB in Python allocator", flush=True)
     return pipe
 
 
@@ -283,7 +291,7 @@ def serve_worker(parser, offload=False):
                     torch.cuda.empty_cache()
                 elapsed = time.perf_counter() - started
                 label = "Klein fast" if fast else "Klein"
-                print(f"{label} request: {elapsed:.2f}s; idle: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB; "
+                print(f"{label} request: {elapsed:.2f}s; Python CUDA idle: {torch.cuda.memory_allocated() / 1024**3:.2f} GiB; "
                       f"peak: {torch.cuda.max_memory_allocated() / 1024**3:.2f} GiB"
                       + (f"; prompt cache hit: {fast.cache_hit}" if fast else ""), flush=True)
             response = {"ok": True}

@@ -10,6 +10,19 @@ For example, if Klein is loaded and you accidentally send `.simagine`,
 react with ❌ and edit the command to `.simagine2`. Requests that reuse
 the loaded model or start with no model loaded run without confirmation.
 
+### Idle memory
+
+One Go model manager controls the slot for image, audio and video jobs. For
+Klein, Schnell, Stable Audio Open 1.0 and Stable Audio 3 Medium or Medium Base,
+Go keeps weights in VRAM while the Python worker exits after one idle minute.
+Set `SLUGBOT_WORKER_IDLE=15s` for a shorter interval or `0s` to retire Python
+after each job. Animations count as one job. The next request starts Python
+and reconnects to the weights. Prompt caches and CUDA graphs warm up again.
+
+MiniMax H3 uses ComfyUI to move layers between devices. When its worker exits,
+the slot empties and the next video request reloads H3. One-shot commands
+also use the shared slot and release it when they finish.
+
 ## Experimental Klein generation and editing
 
 `.simagine2hack --seed 42 a blue kettle` takes the same text and flags as

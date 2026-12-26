@@ -21,7 +21,7 @@ from typing import Iterator, TextIO
 
 # Python 3.12.x has a known segfault in deduce_unreachable when collecting
 # cycles touched by PyTorch/CUDA extensions. Request-local tensors are released
-# by refcounting; the worker process owns the model and its CUDA context.
+# by refcounting; the worker owns its CUDA context and borrows managed weights.
 gc.disable()
 
 import numpy as np
@@ -128,8 +128,23 @@ def pad_prompt_to(ct, target_len):
 
 def load_model(model_name: str):
     print(f"Loading Stable Audio 3 model '{model_name}'...", flush=True)
-    model = StableAudioModel.from_pretrained(model_name)
-    print(f"VRAM after load: {vram_gb():.2f} GB", flush=True)
+    if os.environ.get("SLUGBOT_WEIGHT_STORE") == "1" and torch.cuda.is_available():
+        from shared_weights import bind_audio
+        from stable_audio_3.factory import create_diffusion_cond_from_config
+        from stable_audio_3.loading_utils import copy_state_dict, load_file
+        from stable_audio_3.model_configs import all_models
+
+        config_path, checkpoint = all_models[model_name].resolve()
+        with open(config_path) as f:
+            config = json.load(f)
+        net = create_diffusion_cond_from_config(config)
+        bind_audio(net, lambda: copy_state_dict(net, load_file(checkpoint)))
+        net.use_lora = False
+        net.lora_names = []
+        model = StableAudioModel(net, config, "cuda", True)
+    else:
+        model = StableAudioModel.from_pretrained(model_name)
+    print(f"Python CUDA allocations after load: {vram_gb():.2f} GB", flush=True)
     return model
 
 
@@ -217,7 +232,7 @@ def _generate_audio(args: argparse.Namespace, model) -> None:
 
     if torch.cuda.is_available():
         print(
-            "VRAM peak during generation: "
+            "Python CUDA allocation peak during generation: "
             f"{torch.cuda.max_memory_allocated() / 1024**3:.2f} GB",
             flush=True,
         )
