@@ -1,5 +1,7 @@
 """Resolve edit dimensions and pad to FLUX's 16-pixel latent grid."""
 
+import sys
+
 import numpy as np
 from PIL import Image, ImageOps
 
@@ -30,6 +32,11 @@ def prepare_image(init_image, width=None, height=None, *, frame_size=None):
         height if height is not None else source_size[1],
     )
     canvas_size = tuple((dimension + 15) // 16 * 16 for dimension in output_size)
+    size_log = f"FLUX output size: {output_size[0]}x{output_size[1]}"
+    if canvas_size != output_size:
+        size_log += f" (padded to {canvas_size[0]}x{canvas_size[1]} for inference)"
+    print(size_log, file=sys.stderr, flush=True)
+
     if image is not None:
         if image.size != output_size:
             image = image.resize(output_size, Image.Resampling.LANCZOS)

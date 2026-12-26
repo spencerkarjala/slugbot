@@ -144,8 +144,6 @@ func parseFluxArgs(args []string, model FluxModel) (*FluxParams, error) {
 	params.Prompt = strings.Join(prompt, " ")
 
 	slog.Info("Flux prompt:          ", params.Prompt)
-	slog.Info("    width:            ", params.Width)
-	slog.Info("    height:           ", params.Height)
 	slog.Info("    steps:            ", params.Steps)
 	slog.Info("    guidance:         ", params.GuidanceScale)
 	slog.Info("    seed:             ", params.Seed)

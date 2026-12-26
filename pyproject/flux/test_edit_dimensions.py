@@ -109,11 +109,11 @@ class EditDimensionsTests(unittest.TestCase):
                 pipe = Mock(side_effect=pipeline_call)
                 pipe.encode_prompt = Mock()
                 pipe.vae = SimpleNamespace(decode=Mock())
-                stdout = io.StringIO()
+                stdout, stderr = io.StringIO(), io.StringIO()
                 with contextlib.ExitStack() as stack:
                     stack.enter_context(patch.object(runner.sys, "stdin", io.StringIO("\n".join(map(json.dumps, requests)))))
                     stack.enter_context(contextlib.redirect_stdout(stdout))
-                    stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                    stack.enter_context(contextlib.redirect_stderr(stderr))
                     if runner is generate_local:
                         stack.enter_context(patch.object(runner, "ResidentModels", return_value=models))
                         stack.enter_context(patch.object(runner, "encode_prompt", return_value={
@@ -132,9 +132,15 @@ class EditDimensionsTests(unittest.TestCase):
                            for line in stdout.getvalue().splitlines()]
                 self.assertEqual(replies, [{"ok": True}] * len(cases))
                 self.assertEqual(current, len(cases))
-                for payload, case in zip(requests, cases):
+                sizes = [line for line in stderr.getvalue().splitlines() if line.startswith("FLUX output size:")]
+                self.assertEqual(len(sizes), len(cases))
+                for payload, case, logged in zip(requests, cases, sizes):
                     with self.subTest(case=case[0]), Image.open(payload["output"]) as output:
                         self.assertEqual(output.size, case[3])
+                        expected = f"FLUX output size: {output.width}x{output.height}"
+                        if output.size != case[4]:
+                            expected += f" (padded to {case[4][0]}x{case[4][1]} for inference)"
+                        self.assertEqual(logged, expected)
 
 
 if __name__ == "__main__":
